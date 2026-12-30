@@ -243,6 +243,64 @@ constexpr std::array<std::pair<std::wstring_view, bool>, 8> kSpellings{
     return accepted.has_value() && !rejected.has_value() && rejected.error().kind == OptionsErrorKind::TooManyArguments;
 }
 
+[[nodiscard]] Options CustomBaseline() noexcept
+{
+    Options base = DefaultOptions();
+    base.source = SourceSelection{ MonitorSelectionKind::Index, RequestedMonitorTag::Parse(2u) };
+    base.target = RequestedMonitorTag::Parse(1u);
+    base.adapter = RequestedAdapterTag::Parse(0u);
+    base.neuralRendering = false;
+    base.tuning.intensity = *NrIntensityTag::Parse(0.25f);
+    base.tuning.localStructure = *StrengthTag::Parse(2.3f);
+    base.tuning.localTone = *StrengthTag::Parse(0.4f);
+    base.tuning.skinStructure = *SkinStrengthTag::Parse(1.8f);
+    base.tuning.style = NrStyle::Cinematic;
+    base.nrPasses = *PassCountTag::Parse(3u);
+    base.mvScaleX = *MotionScaleTag::Parse(-2.0f);
+    base.mvScaleY = *MotionScaleTag::Parse(-3.0f);
+    base.ngxAppId = *NgxAppIdTag::Parse(0x1234u);
+    base.compare = CompareMode::Split;
+    base.logLevel = LogLevel::Warn;
+    base.topmost = true;
+    base.debugLayer = true;
+    return base;
+}
+
+[[nodiscard]] bool EmptyArgumentsPreserveBaselineOptions(infra::RngState&) noexcept
+{
+    const Options base = CustomBaseline();
+    const auto parsed = ParseOptionsFrom(std::span<const std::wstring_view>{}, base);
+    return parsed.has_value() && *parsed == base;
+}
+
+[[nodiscard]] bool CliFlagsOverrideBaselineWithoutDisturbingOtherSettings(infra::RngState&) noexcept
+{
+    const Options base = CustomBaseline();
+    const std::array<std::wstring_view, 2> args{ L"--nr=on", L"--nr-local-tone=1.6" };
+    const auto parsed = ParseOptionsFrom(args, base);
+    return parsed.has_value() && parsed->neuralRendering && std::fabs(parsed->tuning.localTone.Get() - 1.6f) < 1e-5f && parsed->tuning.intensity == base.tuning.intensity &&
+           parsed->tuning.localStructure == base.tuning.localStructure && parsed->tuning.skinStructure == base.tuning.skinStructure && parsed->compare == base.compare &&
+           parsed->logLevel == base.logLevel && parsed->mvScaleX == base.mvScaleX && parsed->mvScaleY == base.mvScaleY && parsed->ngxAppId == base.ngxAppId;
+}
+
+[[nodiscard]] bool CliMonitorWindowAndTargetReconcileAgainstBaseline(infra::RngState&) noexcept
+{
+    const Options indexedWithTarget = CustomBaseline();
+    Options allMonitors = DefaultOptions();
+    allMonitors.source = SourceSelection{ MonitorSelectionKind::All, RequestedMonitorTag::Parse(0u) };
+    const std::array<std::wstring_view, 1> askAll{ L"--monitor=all" };
+    const std::array<std::wstring_view, 1> askWin{ L"--window=Notepad" };
+    const std::array<std::wstring_view, 1> askTarget{ L"--target=1" };
+    const std::array<std::wstring_view, 2> askConflict{ L"--monitor=all", L"--target=2" };
+    const auto fromAll = ParseOptionsFrom(askAll, indexedWithTarget);
+    const auto fromWin = ParseOptionsFrom(askWin, indexedWithTarget);
+    const auto fromTarget = ParseOptionsFrom(askTarget, allMonitors);
+    const auto conflict = ParseOptionsFrom(askConflict, indexedWithTarget);
+    return fromAll.has_value() && fromAll->source.kind == MonitorSelectionKind::All && !fromAll->target.has_value() && fromWin.has_value() && !fromWin->window.IsEmpty() &&
+           !fromWin->target.has_value() && fromTarget.has_value() && fromTarget->source.kind == MonitorSelectionKind::Primary && fromTarget->target == RequestedMonitorTag::Parse(1u) &&
+           !conflict.has_value() && conflict.error().kind == OptionsErrorKind::TargetWithAll;
+}
+
 } // namespace
 
 std::uint32_t OptionsSuite(std::uint64_t seed) noexcept
@@ -270,6 +328,9 @@ std::uint32_t OptionsSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("last occurrence wins", seed, 20, LastOccurrenceWins));
     failures += Failures(proptest::ForAll("missing value is reported", seed, 1, MissingValueIsReported));
     failures += Failures(proptest::ForAll("help aliases work", seed, 10, HelpAliasesWork));
+    failures += Failures(proptest::ForAll("empty arguments preserve baseline options", seed, 1, EmptyArgumentsPreserveBaselineOptions));
+    failures += Failures(proptest::ForAll("CLI flags override baseline without disturbing other settings", seed, 1, CliFlagsOverrideBaselineWithoutDisturbingOtherSettings));
+    failures += Failures(proptest::ForAll("CLI monitor, window, and target reconcile against baseline", seed, 1, CliMonitorWindowAndTargetReconcileAgainstBaseline));
     return failures;
 }
 

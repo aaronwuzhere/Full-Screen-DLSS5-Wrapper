@@ -52,6 +52,7 @@ add_custom_target(FullScreenWrapperForDLSS5Shaders DEPENDS ${DSCREEN_SHADER_HEAD
 
 set(DSCREEN_REAL_SOURCES
   src/effects/real/com.cpp
+  src/effects/real/preset_store.cpp
   src/effects/real/panel.cpp
   src/effects/real/trust.cpp
   src/effects/real/snapshot.cpp
@@ -84,6 +85,7 @@ endif()
 # Properties window lists. The resource compiler is not among the project's languages, so it is asked for
 # here, where the only target that needs it is built.
 enable_language(RC)
+set_property(SOURCE res/app.rc PROPERTY OBJECT_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/res/Icon.ico")
 list(APPEND DSCREEN_REAL_SOURCES res/app.rc)
 
 add_executable(FullScreenWrapperForDLSS5 ${DSCREEN_REAL_SOURCES})

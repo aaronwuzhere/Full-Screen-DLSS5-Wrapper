@@ -158,7 +158,6 @@ constexpr std::array<OptionSpec, 51> kSpecs{ {
 
 struct FlagValue
 {
-    [[nodiscard]] friend constexpr bool operator==(const FlagValue&, const FlagValue&) noexcept = default;
 };
 
 struct MonitorSelValue
@@ -403,7 +402,7 @@ Options DefaultOptions() noexcept
     };
 }
 
-Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> arguments) noexcept
+Result<Options, OptionsError> ParseOptionsFrom(std::span<const std::wstring_view> arguments, const Options& defaults) noexcept
 {
     static constexpr auto RejectPending = [] [[nodiscard]] (const ParseState& state) noexcept -> ParseResult {
         if (state.pending.has_value())
@@ -411,11 +410,11 @@ Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> ar
         return state;
     };
 
-    static constexpr auto Build = [] [[nodiscard]] (const ParsedList& list) noexcept -> Result<Options, OptionsError> {
-        static constexpr auto AppIdOf = [] [[nodiscard]] (const ParsedList& list) noexcept -> Result<std::optional<NgxAppId>, OptionsError> {
+    static constexpr auto Build = [] [[nodiscard]] (const ParsedList& list, const Options& d) noexcept -> Result<Options, OptionsError> {
+        static constexpr auto AppIdOf = [] [[nodiscard]] (const ParsedList& list, std::optional<NgxAppId> fallback) noexcept -> Result<std::optional<NgxAppId>, OptionsError> {
             const std::optional<ParsedOption> option = LastOf<std::uint64_t>(list, OptionId::NgxAppId);
             if (!option.has_value())
-                return std::optional<NgxAppId>{};
+                return fallback;
             return NgxAppIdTag::Parse(Held<std::uint64_t>(option->value, 0u)).transform([](NgxAppId id) { return std::optional<NgxAppId>{ id }; }).transform_error([&option](UnitError) {
                 return At(OptionsErrorKind::ValueOutOfRange, option->argument);
             });
@@ -457,18 +456,19 @@ Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> ar
         };
 
         static constexpr auto NumbersOf = [] [[nodiscard]] (const ParsedList& list, const Options& d) noexcept -> Result<ValidatedNumbers, OptionsError> {
-            static constexpr auto ScalesOf = [] [[nodiscard]] (const ParsedList& list) noexcept -> Result<ValidatedScales, OptionsError> {
-                // A motion scale the operator did not give is left absent, so the planner can put the ratio there instead.
-                static constexpr auto ScaleOf = [] [[nodiscard]] (const ParsedList& list, OptionId id) noexcept -> Result<std::optional<MotionScale>, OptionsError> {
+            static constexpr auto ScalesOf = [] [[nodiscard]] (const ParsedList& list, const Options& d) noexcept -> Result<ValidatedScales, OptionsError> {
+                // A motion scale the operator did not give keeps what the baseline holds, or stays absent so the planner can put the ratio there.
+                static constexpr auto ScaleOf = [] [[nodiscard]] (const ParsedList& list, OptionId id,
+                                                                  std::optional<MotionScale> fallback) noexcept -> Result<std::optional<MotionScale>, OptionsError> {
                     const std::optional<ParsedOption> option = LastOf<float>(list, id);
                     if (!option.has_value())
-                        return std::optional<MotionScale>{};
+                        return fallback;
                     return MotionScaleTag::Parse(Held<float>(option->value, 0.0f))
                         .transform([](MotionScale scale) { return std::optional<MotionScale>{ scale }; })
                         .transform_error([&option](UnitError) { return At(OptionsErrorKind::ValueOutOfRange, option->argument); });
                 };
-                return ScaleOf(list, OptionId::MvScaleX).and_then([&](const std::optional<MotionScale>& x) {
-                    return ScaleOf(list, OptionId::MvScaleY).transform([&](const std::optional<MotionScale>& y) { return ValidatedScales{ x, y }; });
+                return ScaleOf(list, OptionId::MvScaleX, d.mvScaleX).and_then([&](const std::optional<MotionScale>& x) {
+                    return ScaleOf(list, OptionId::MvScaleY, d.mvScaleY).transform([&](const std::optional<MotionScale>& y) { return ValidatedScales{ x, y }; });
                 });
             };
             return Validated(list, OptionId::SrPreset, d.srPreset, SrPresetTag::Parse).and_then([&](SrPreset srPreset) {
@@ -476,7 +476,7 @@ Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> ar
                     return Validated(list, OptionId::NrPasses, d.nrPasses, PassCountTag::Parse).and_then([&](PassCount passes) {
                         return Validated(list, OptionId::DepthValue, d.depthValue, DepthValueTag::Parse).and_then([&](DepthValue depth) {
                             return Validated(list, OptionId::ResetThreshold, d.resetThreshold, FractionTag::Parse).and_then([&](Fraction threshold) {
-                                return ScalesOf(list).transform([&](const ValidatedScales& scales) { return ValidatedNumbers{ srPreset, level, passes, depth, threshold, scales.x, scales.y }; });
+                                return ScalesOf(list, d).transform([&](const ValidatedScales& scales) { return ValidatedNumbers{ srPreset, level, passes, depth, threshold, scales.x, scales.y }; });
                             });
                         });
                     });
@@ -486,26 +486,44 @@ Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> ar
 
         static constexpr auto Assemble = [] [[nodiscard]] (const ParsedList& list, const Options& d, const NrTuning& tuning, const ValidatedNumbers& n, std::optional<NgxAppId> appId,
                                                            ProjectIdText projectId) noexcept -> Options {
-            static constexpr auto HasFlag = [] [[nodiscard]] (const ParsedList& list, OptionId id) noexcept -> bool { return LastOf<FlagValue>(list, id).has_value(); };
+            static constexpr auto FlagOr = [] [[nodiscard]] (const ParsedList& list, OptionId id, bool fallback) noexcept -> bool { return LastOf<FlagValue>(list, id).has_value() ? true : fallback; };
 
-            static constexpr auto SourceOf = [] [[nodiscard]] (const ParsedList& list) noexcept -> SourceSelection {
-                const MonitorSelValue value = ValueOr(list, OptionId::Monitor, MonitorSelValue{ MonitorSelectionKind::Primary, 0 });
-                return SourceSelection{ value.kind, RequestedMonitorTag::Parse(value.index) };
+            static constexpr auto SourceOf = [] [[nodiscard]] (const ParsedList& list, const SourceSelection& fallback) noexcept -> SourceSelection {
+                static constexpr auto InheritedSource = [] [[nodiscard]] (const ParsedList& list, const SourceSelection& fb) noexcept -> SourceSelection {
+                    static constexpr auto TargetOverridesInheritedAll = [] [[nodiscard]] (const ParsedList& l, const SourceSelection& src) noexcept -> bool {
+                        return src.kind == MonitorSelectionKind::All && OptionalOf<std::uint32_t>(l, OptionId::Target).has_value();
+                    };
+                    return TargetOverridesInheritedAll(list, fb) ? SourceSelection{ MonitorSelectionKind::Primary, RequestedMonitorTag::Parse(0) } : fb;
+                };
+                const std::optional<MonitorSelValue> asked = OptionalOf<MonitorSelValue>(list, OptionId::Monitor);
+                return asked.has_value() ? SourceSelection{ asked->kind, RequestedMonitorTag::Parse(asked->index) } : InheritedSource(list, fallback);
             };
 
-            static constexpr auto RequestedOf = [] [[nodiscard]] (const ParsedList& list, OptionId id) noexcept -> std::optional<RequestedMonitor> {
-                return OptionalOf<std::uint32_t>(list, id).transform(RequestedMonitorTag::Parse);
+            static constexpr auto TargetOf = [] [[nodiscard]] (const ParsedList& list, const SourceSelection& source, const WindowTitle& window,
+                                                               std::optional<RequestedMonitor> fallback) noexcept -> std::optional<RequestedMonitor> {
+                static constexpr auto InheritedTarget = [] [[nodiscard]] (const SourceSelection& src, const WindowTitle& win,
+                                                                          std::optional<RequestedMonitor> fb) noexcept -> std::optional<RequestedMonitor> {
+                    static constexpr auto InheritsTarget = [] [[nodiscard]] (const SourceSelection& s, const WindowTitle& w) noexcept -> bool {
+                        return s.kind != MonitorSelectionKind::All && w.IsEmpty();
+                    };
+                    return InheritsTarget(src, win) ? fb : std::optional<RequestedMonitor>{};
+                };
+                const std::optional<std::uint32_t> asked = OptionalOf<std::uint32_t>(list, OptionId::Target);
+                return asked.has_value() ? std::optional<RequestedMonitor>{ RequestedMonitorTag::Parse(*asked) } : InheritedTarget(source, window, fallback);
             };
 
-            static constexpr auto RequestedAdapterOf = [] [[nodiscard]] (const ParsedList& list) noexcept -> std::optional<RequestedAdapter> {
-                return OptionalOf<std::uint32_t>(list, OptionId::Adapter).transform(RequestedAdapterTag::Parse);
+            static constexpr auto RequestedAdapterOf = [] [[nodiscard]] (const ParsedList& list, std::optional<RequestedAdapter> fallback) noexcept -> std::optional<RequestedAdapter> {
+                const std::optional<std::uint32_t> asked = OptionalOf<std::uint32_t>(list, OptionId::Adapter);
+                return asked.has_value() ? std::optional<RequestedAdapter>{ RequestedAdapterTag::Parse(*asked) } : fallback;
             };
+            const SourceSelection source = SourceOf(list, d.source);
+            const WindowTitle window = ValueOr(list, OptionId::Window, d.window);
             return Options{
-                HasFlag(list, OptionId::Help),
-                HasFlag(list, OptionId::ListMonitors),
-                SourceOf(list),
-                ValueOr(list, OptionId::Window, d.window),
-                RequestedOf(list, OptionId::Target),
+                FlagOr(list, OptionId::Help, d.showHelp),
+                FlagOr(list, OptionId::ListMonitors, d.listMonitors),
+                source,
+                window,
+                TargetOf(list, source, window, d.target),
                 ValueOr(list, OptionId::Nr, d.neuralRendering),
                 tuning,
                 n.passes,
@@ -535,7 +553,7 @@ Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> ar
                 ValueOr(list, OptionId::ClickThrough, d.clickThrough),
                 ValueOr(list, OptionId::RedirectionBitmap, d.redirectionBitmap),
                 ValueOr(list, OptionId::DebugLayer, d.debugLayer),
-                RequestedAdapterOf(list),
+                RequestedAdapterOf(list, d.adapter),
                 ValueOr(list, OptionId::LogLevel, d.logLevel),
                 ValueOr(list, OptionId::LogFile, d.logFile),
                 ValueOr(list, OptionId::Gui, d.gui),
@@ -547,10 +565,9 @@ Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> ar
                 ValueOr(list, OptionId::ExclusionLog, d.exclusionLog),
             };
         };
-        const Options d = DefaultOptions();
         return TuningOf(list, d.tuning).and_then([&](ValidatedTuning tuning) {
             return NumbersOf(list, d).and_then([&](ValidatedNumbers numbers) {
-                return AppIdOf(list).and_then([&](std::optional<NgxAppId> appId) {
+                return AppIdOf(list, d.ngxAppId).and_then([&](std::optional<NgxAppId> appId) {
                     return ProjectIdOf(list, d.ngxProjectId).and_then([&](ProjectIdText projectId) {
                         return RejectConflicts(Assemble(list, d, TuningFrom(list, tuning, d.tuning), numbers, appId, projectId));
                     });
@@ -723,7 +740,12 @@ Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> ar
     };
     if (HasTooManyArguments(arguments))
         return Fail(At(OptionsErrorKind::TooManyArguments, ArgumentIndexTag::Parse(kMaxArguments)));
-    return FoldArguments(arguments).and_then(RejectPending).and_then([](const ParseState& state) { return Build(state.parsed); });
+    return FoldArguments(arguments).and_then(RejectPending).and_then([&defaults](const ParseState& state) { return Build(state.parsed, defaults); });
+}
+
+Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> arguments) noexcept
+{
+    return ParseOptionsFrom(arguments, DefaultOptions());
 }
 
 std::string_view Describe(OptionsErrorKind kind) noexcept

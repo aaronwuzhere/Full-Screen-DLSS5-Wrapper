@@ -133,7 +133,7 @@ namespace {
 void RecordCopyOut(ID3D12GraphicsCommandList* list, ID3D12Resource* texture, ID3D12Resource* buffer, const Layout& layout, interior::ResourceState state) noexcept
 {
     // WAIVER(R1): the two location records hold a union, which cannot be designated, so every field is assigned by name.
-    static constexpr auto TextureLocation = [] [[nodiscard]] (ID3D12Resource * texture) noexcept -> D3D12_TEXTURE_COPY_LOCATION {
+    static constexpr auto TextureLocation = [] [[nodiscard]] (ID3D12Resource* texture) noexcept -> D3D12_TEXTURE_COPY_LOCATION {
         D3D12_TEXTURE_COPY_LOCATION location{}; // WAIVER(R2): a request record filled once, before use.
         location.pResource = texture;
         location.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -141,7 +141,7 @@ void RecordCopyOut(ID3D12GraphicsCommandList* list, ID3D12Resource* texture, ID3
         return location;
     };
 
-    static constexpr auto BufferLocation = [] [[nodiscard]] (ID3D12Resource * buffer, const Layout& layout) noexcept -> D3D12_TEXTURE_COPY_LOCATION {
+    static constexpr auto BufferLocation = [] [[nodiscard]] (ID3D12Resource* buffer, const Layout& layout) noexcept -> D3D12_TEXTURE_COPY_LOCATION {
         D3D12_TEXTURE_COPY_LOCATION location{}; // WAIVER(R2): a request record filled once, before use.
         location.pResource = buffer;
         location.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -240,7 +240,7 @@ struct Overlaid
 // as pixels of its own, which the cursor is drawn on and which outlives the copy it came from.
 [[nodiscard]] Result<Com<IWICBitmap>, Error> HeldPicture(IWICImagingFactory* wic, const Readback& readback, void* pixels, const Overlaid& overlaid) noexcept
 {
-    static constexpr auto BitmapOf = [] [[nodiscard]] (IWICImagingFactory * wic, const Readback& r, void* pixels, const GUID& format) noexcept -> Result<Com<IWICBitmap>, Error> {
+    static constexpr auto BitmapOf = [] [[nodiscard]] (IWICImagingFactory* wic, const Readback& r, void* pixels, const GUID& format) noexcept -> Result<Com<IWICBitmap>, Error> {
         const D3D12_SUBRESOURCE_FOOTPRINT& f = r.layout.footprint.Footprint;
         Com<IWICBitmap> bitmap; // WAIVER(R2): the answer of one call, read once after it.
         return Check(wic->CreateBitmapFromMemory(f.Width, f.Height, format, f.RowPitch, static_cast<UINT>(r.layout.bytes), static_cast<BYTE*>(pixels), &bitmap), ApiCall::WicCreateBitmap)
@@ -248,7 +248,7 @@ struct Overlaid
     };
 
     // The converted pixels, copied into a bitmap of their own, which is the one thing here that can be drawn on.
-    static constexpr auto HeldOf = [] [[nodiscard]] (IWICImagingFactory * wic, const Com<IWICFormatConverter>& converted) noexcept -> Result<Com<IWICBitmap>, Error> {
+    static constexpr auto HeldOf = [] [[nodiscard]] (IWICImagingFactory* wic, const Com<IWICFormatConverter>& converted) noexcept -> Result<Com<IWICBitmap>, Error> {
         Com<IWICBitmap> held; // WAIVER(R2): the answer of one call, read once after it.
         return Check(wic->CreateBitmapFromSource(converted.Get(), WICBitmapCacheOnLoad, &held), ApiCall::WicCreateBitmap).transform([&held] { return held; });
     };
@@ -281,7 +281,7 @@ struct Overlaid
 // The buffer is mapped for as long as the picture takes to hold, and unmapped whether or not it was held.
 [[nodiscard]] Result<Com<IWICBitmap>, Error> HeldOut(IWICImagingFactory* wic, const Readback& readback, const Overlaid& overlaid) noexcept
 {
-    static constexpr auto HeldThenUnmapped = [] [[nodiscard]] (IWICImagingFactory * wic, const Readback& readback, void* mapped, const Overlaid& overlaid) noexcept -> Result<Com<IWICBitmap>, Error> {
+    static constexpr auto HeldThenUnmapped = [] [[nodiscard]] (IWICImagingFactory* wic, const Readback& readback, void* mapped, const Overlaid& overlaid) noexcept -> Result<Com<IWICBitmap>, Error> {
         const Result<Com<IWICBitmap>, Error> held = HeldPicture(wic, readback, mapped, overlaid);
         UnmapReadback(readback);
         return held;
@@ -299,14 +299,14 @@ Result<Com<IWICImagingFactory>, Error> MadeWicFactory() noexcept
 
 Status<Error> WriteHeldPng(IWICImagingFactory* wic, const Com<IWICBitmap>& held, const interior::FilePath& path) noexcept
 {
-    static constexpr auto StreamOf = [] [[nodiscard]] (IWICImagingFactory * wic, const interior::FilePath& path) noexcept -> Result<Com<IWICStream>, Error> {
+    static constexpr auto StreamOf = [] [[nodiscard]] (IWICImagingFactory* wic, const interior::FilePath& path) noexcept -> Result<Com<IWICStream>, Error> {
         Com<IWICStream> stream; // WAIVER(R2): the answer of one call, read once after it.
         return Check(wic->CreateStream(&stream), ApiCall::WicOpenFile)
             .and_then([&] { return Check(stream->InitializeFromFilename(path.CString(), GENERIC_WRITE), ApiCall::WicOpenFile); })
             .transform([&stream] { return stream; });
     };
 
-    static constexpr auto EncoderOf = [] [[nodiscard]] (IWICImagingFactory * wic, const Com<IWICStream>& stream) noexcept -> Result<Com<IWICBitmapEncoder>, Error> {
+    static constexpr auto EncoderOf = [] [[nodiscard]] (IWICImagingFactory* wic, const Com<IWICStream>& stream) noexcept -> Result<Com<IWICBitmapEncoder>, Error> {
         Com<IWICBitmapEncoder> encoder; // WAIVER(R2): the answer of one call, read once after it.
         return Check(wic->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder), ApiCall::WicCreateEncoder)
             .and_then([&] { return Check(encoder->Initialize(stream.Get(), WICBitmapEncoderNoCache), ApiCall::WicCreateEncoder); })

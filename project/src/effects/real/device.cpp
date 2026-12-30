@@ -103,10 +103,10 @@ Result<GpuDevice, Error> CreateGpuDevice(const DeviceSettings& settings) noexcep
             return Check(hr, ApiCall::CreateDXGIFactory2).transform([&factory] { return factory; });
         };
 
-        static constexpr auto SelectAdapter = [] [[nodiscard]] (IDXGIFactory4 * factory, const std::optional<interior::RequestedAdapter>& request) noexcept -> Result<Candidate, Error> {
+        static constexpr auto SelectAdapter = [] [[nodiscard]] (IDXGIFactory4* factory, const std::optional<interior::RequestedAdapter>& request) noexcept -> Result<Candidate, Error> {
             static constexpr auto FirstWanted = [] [[nodiscard]] (const std::optional<Candidate>& found, IDXGIFactory4* factory, std::uint32_t index,
                                                                   const std::optional<interior::RequestedAdapter>& request) noexcept -> std::optional<Candidate> {
-                static constexpr auto WantedAt = [] [[nodiscard]] (IDXGIFactory4 * factory, std::uint32_t index,
+                static constexpr auto WantedAt = [] [[nodiscard]] (IDXGIFactory4* factory, std::uint32_t index,
                                                                    const std::optional<interior::RequestedAdapter>& request) noexcept -> std::optional<Candidate> {
                     static constexpr auto WantedOrNothing = [] [[nodiscard]] (const Candidate& c, const std::optional<interior::RequestedAdapter>& request) noexcept -> std::optional<Candidate> {
                         static constexpr auto IsWanted = [] [[nodiscard]] (const Candidate& c, const std::optional<interior::RequestedAdapter>& request) noexcept -> bool {
@@ -127,7 +127,7 @@ Result<GpuDevice, Error> CreateGpuDevice(const DeviceSettings& settings) noexcep
             return *found;
         };
 
-        static constexpr auto CreateDevice = [] [[nodiscard]] (IDXGIAdapter1 * adapter) noexcept -> Result<Com<ID3D12Device>, Error> {
+        static constexpr auto CreateDevice = [] [[nodiscard]] (IDXGIAdapter1* adapter) noexcept -> Result<Com<ID3D12Device>, Error> {
             Com<ID3D12Device> device;
             const HRESULT hr = D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device));
             return Check(hr, ApiCall::D3D12CreateDevice).transform([&device] { return device; });
@@ -139,8 +139,8 @@ Result<GpuDevice, Error> CreateGpuDevice(const DeviceSettings& settings) noexcep
         });
     };
 
-    static constexpr auto CreateQueues = [] [[nodiscard]] (ID3D12Device * device) noexcept -> Result<Queues, Error> {
-        static constexpr auto CreateQueue = [] [[nodiscard]] (ID3D12Device * device) noexcept -> Result<Com<ID3D12CommandQueue>, Error> {
+    static constexpr auto CreateQueues = [] [[nodiscard]] (ID3D12Device* device) noexcept -> Result<Queues, Error> {
+        static constexpr auto CreateQueue = [] [[nodiscard]] (ID3D12Device* device) noexcept -> Result<Com<ID3D12CommandQueue>, Error> {
             const D3D12_COMMAND_QUEUE_DESC desc{ D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0 };
             Com<ID3D12CommandQueue> queue;
             const HRESULT hr = device->CreateCommandQueue(&desc, IID_PPV_ARGS(&queue));
@@ -159,7 +159,7 @@ Result<GpuDevice, Error> CreateGpuDevice(const DeviceSettings& settings) noexcep
             return UniqueHandle(handle);
         };
 
-        static constexpr auto CreateHeap = [] [[nodiscard]] (ID3D12Device * device, D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint32_t count,
+        static constexpr auto CreateHeap = [] [[nodiscard]] (ID3D12Device* device, D3D12_DESCRIPTOR_HEAP_TYPE type, std::uint32_t count,
                                                              D3D12_DESCRIPTOR_HEAP_FLAGS flags) noexcept -> Result<Com<ID3D12DescriptorHeap>, Error> {
             const D3D12_DESCRIPTOR_HEAP_DESC desc{ type, count, flags, 0 };
             Com<ID3D12DescriptorHeap> heap;
@@ -167,9 +167,9 @@ Result<GpuDevice, Error> CreateGpuDevice(const DeviceSettings& settings) noexcep
             return Check(hr, ApiCall::CreateDescriptorHeap).transform([&heap] { return heap; });
         };
 
-        static constexpr auto Assemble = [] [[nodiscard]] (Core & core, Queues & queues, UniqueHandle & event, Com<ID3D12DescriptorHeap> & rtv, Com<ID3D12DescriptorHeap> & srv) noexcept -> GpuDevice {
+        static constexpr auto Assemble = [] [[nodiscard]] (Core& core, Queues& queues, UniqueHandle& event, Com<ID3D12DescriptorHeap>& rtv, Com<ID3D12DescriptorHeap>& srv) noexcept -> GpuDevice {
             // The user-mode driver version, which DXGI reports through the IDXGIDevice interface query.
-            static constexpr auto ReadDriverVersion = [] [[nodiscard]] (IDXGIAdapter1 * adapter) noexcept -> std::optional<interior::DriverVersion> {
+            static constexpr auto ReadDriverVersion = [] [[nodiscard]] (IDXGIAdapter1* adapter) noexcept -> std::optional<interior::DriverVersion> {
                 LARGE_INTEGER version{};
                 if (IsFailure(adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &version)))
                     return std::nullopt;
@@ -209,7 +209,7 @@ Result<interior::FenceValue, Error> SignalFence(const GpuDevice& gpu, interior::
 
 Status<Error> WaitForFence(const GpuDevice& gpu, interior::FenceValue value, interior::Microseconds timeout) noexcept
 {
-    static constexpr auto IsComplete = [] [[nodiscard]] (ID3D12Fence * fence, interior::FenceValue value) noexcept -> bool { return fence->GetCompletedValue() >= value.Get(); };
+    static constexpr auto IsComplete = [] [[nodiscard]] (ID3D12Fence* fence, interior::FenceValue value) noexcept -> bool { return fence->GetCompletedValue() >= value.Get(); };
 
     static constexpr auto ArmAndWait = [] [[nodiscard]] (const GpuDevice& gpu, interior::FenceValue value, interior::Microseconds timeout) noexcept -> Status<Error> {
         static constexpr auto WaitOnEvent = [] [[nodiscard]] (const GpuDevice& gpu, interior::Microseconds timeout) noexcept -> Status<Error> {

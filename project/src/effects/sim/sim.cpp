@@ -309,14 +309,21 @@ struct ModelCheck
     return MovedControls(value);
 }
 
+[[nodiscard]] std::optional<DisplayMode> DisplayIf(bool present, std::uint64_t value) noexcept
+{
+    static constexpr std::array<DisplayMode, 3> kModes{ DisplayMode::Processed, DisplayMode::Original, DisplayMode::Split };
+    if (!present)
+        return std::nullopt;
+    return kModes[value % kModes.size()];
+}
+
 struct FrameDraws
 {
     bool fresh;
-    bool toggleOriginal;
-    bool toggleSplit;
     std::uint64_t clockJump;
     float unmatched;
     std::optional<Fraction> splitRequest;
+    std::optional<DisplayMode> displayRequest;
     std::optional<LiveSettings> controlRequest;
     SimWorld world;
 };
@@ -327,11 +334,10 @@ struct FrameDraws
     const Draw e = DrawFrom(d.next);
     const Draw f = DrawFrom(e.next);
     return FrameDraws{ (a.value % 4u) != 0u,
-                       (b.value % 97u) == 0u,
-                       (b.value % 89u) == 0u,
                        1000u + (c.value % 3000000u),
                        static_cast<float>(d.value % 1001u) / 1000.0f,
-                       FractionIf((e.value % 11u) == 0u, static_cast<float>(e.value % 1001u) / 1000.0f), // the operator dragging the divider
+                       FractionIf((e.value % 11u) == 0u, static_cast<float>(e.value % 1001u) / 1000.0f),
+                       DisplayIf((b.value % 47u) == 0u, b.value),
                        ControlsIf((f.value % 13u) == 0u, f.value),
                        WithRng(w, f.next) };
 }
@@ -347,10 +353,7 @@ struct FrameDraws
 {
     const Result<BackBufferIndex, UnitError> buffer = BackBufferIndexTag::Parse(w.backBuffer);
     ENSURE(buffer.has_value());
-    return FrameInput{
-        draws.fresh,          *buffer, FractionIf(statsPending, draws.unmatched), InstantTag::Parse(w.clockMicroseconds), draws.toggleOriginal, draws.toggleSplit, draws.splitRequest, std::nullopt,
-        draws.controlRequest, quit
-    };
+    return FrameInput{ draws.fresh, *buffer, FractionIf(statsPending, draws.unmatched), InstantTag::Parse(w.clockMicroseconds), draws.splitRequest, draws.displayRequest, draws.controlRequest, quit };
 }
 
 } // namespace

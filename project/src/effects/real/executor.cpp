@@ -87,9 +87,9 @@ Result<interior::FenceValue, Error> ExecuteSteps(const Gpu& gpu, const FrameCont
 
             static constexpr auto CreateResourceView = [](const GpuDevice& device, ViewKind kind, ID3D12Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE handle) noexcept -> void {
                 static constexpr auto CreateAnyUav = [](const GpuDevice& device, ID3D12Resource* resource, D3D12_CPU_DESCRIPTOR_HANDLE handle) noexcept -> void {
-                    static constexpr auto IsBuffer = [] [[nodiscard]] (ID3D12Resource * resource) noexcept -> bool { return resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER; };
+                    static constexpr auto IsBuffer = [] [[nodiscard]] (ID3D12Resource* resource) noexcept -> bool { return resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER; };
 
-                    static constexpr auto SizeOf = [] [[nodiscard]] (ID3D12Resource * buffer) noexcept -> interior::ByteCount {
+                    static constexpr auto SizeOf = [] [[nodiscard]] (ID3D12Resource* buffer) noexcept -> interior::ByteCount {
                         return interior::ByteCountTag::Parse(static_cast<std::uint32_t>(buffer->GetDesc().Width));
                     };
                     if (IsBuffer(resource))

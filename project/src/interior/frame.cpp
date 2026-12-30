@@ -178,7 +178,7 @@ StateTable InitialStates() noexcept
     return std::ranges::fold_left(kInitialEntries, infra::Filled<ResourceState, kSlotCount>(ResourceState::UnorderedAccess), WithEntry);
 }
 
-FrameState InitialFrameState(const SessionPlan& plan) noexcept
+FrameState InitialFrameStateWithSplit(const SessionPlan& plan, Fraction split) noexcept
 {
     return FrameState{ FrameNumberTag::Parse(0),
                        *kZeroSet,
@@ -192,8 +192,13 @@ FrameState InitialFrameState(const SessionPlan& plan) noexcept
                        { FenceValueTag::Parse(0), FenceValueTag::Parse(0) },
                        { false, false },
                        DisplaySourceOf(plan, plan.neuralRendering),
-                       kCentreSplit,
+                       split,
                        StartingLive(plan) };
+}
+
+FrameState InitialFrameState(const SessionPlan& plan) noexcept
+{
+    return InitialFrameStateWithSplit(plan, kCentreSplit);
 }
 
 FrameSlot SlotOfFrame(FrameNumber number) noexcept
@@ -213,13 +218,9 @@ LiveSettings NextControls(const LiveSettings& current, const std::optional<LiveS
     return request.value_or(current);
 }
 
-DisplayMode NextDisplay(DisplayMode current, bool toggleOriginal, bool toggleSplit) noexcept
+DisplayMode NextDisplay(DisplayMode current, const std::optional<DisplayMode>& request) noexcept
 {
-    static constexpr auto ToggledIf = [] [[nodiscard]] (DisplayMode current, DisplayMode mode, bool toggle) noexcept -> DisplayMode {
-        static constexpr auto Toggled = [] [[nodiscard]] (DisplayMode current, DisplayMode mode) noexcept -> DisplayMode { return current == mode ? DisplayMode::Processed : mode; };
-        return toggle ? Toggled(current, mode) : current;
-    };
-    return ToggledIf(ToggledIf(current, DisplayMode::Original, toggleOriginal), DisplayMode::Split, toggleSplit);
+    return request.value_or(current);
 }
 
 bool IsLongPause(const FrameState& state, Instant now) noexcept
@@ -255,10 +256,6 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
         return input.freshCapture || HasSomethingToRedo(state, input);
     };
 
-    static constexpr auto NextMode = [] [[nodiscard]] (const FrameState& state, const FrameInput& input) noexcept -> DisplayMode {
-        return input.displayRequest.value_or(NextDisplay(state.display, input.toggleOriginal, input.toggleSplit));
-    };
-
     static constexpr auto NextState = [] [[nodiscard]] (const SessionPlan& plan, const FrameState& state, const FrameInput& input, const StateTable& states, FrameSlot slot) noexcept -> FrameState {
         static constexpr auto EmitsStats = [] [[nodiscard]] (const SessionPlan& plan, bool fresh) noexcept -> bool { return fresh && plan.motion == MotionBackend::BuiltIn; };
 
@@ -277,7 +274,7 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
                            ExceedsThreshold(input.unmatched, NextControls(state.controls, input.controlRequest).resetThreshold),
                            OrProcessed(state.zeroMotionWritten, state, input),
                            NextCapture(state, input),
-                           NextMode(state, input),
+                           NextDisplay(state.display, input.displayRequest),
                            state.slotFences,
                            infra::WithElement(state.statsPending, slot.Get(), EmitsStats(plan, ProcessesFrame(state, input))),
                            DisplaySourceOf(plan, NextControls(state.controls, input.controlRequest).neuralRendering),
@@ -305,7 +302,7 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
         };
 
         static constexpr auto DisplayOf = [] [[nodiscard]] (const FrameState& state, const FrameInput& input) noexcept -> Display {
-            return Display{ NextMode(state, input), NextSplit(state.split, input.splitRequest) };
+            return Display{ NextDisplay(state.display, input.displayRequest), NextSplit(state.split, input.splitRequest) };
         };
 
         static constexpr auto FreshSteps = [] [[nodiscard]] (const SessionPlan& plan, const FrameState& state, const FrameInput& input, const LevelExtents& extents,

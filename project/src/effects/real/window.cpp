@@ -3,6 +3,7 @@
 #include "res/resource.h"
 
 #include "global_common.h"
+#include "infrastructure/array_util.h"
 #include "infrastructure/fold.h"
 #include "infrastructure/text.h"
 
@@ -377,35 +378,8 @@ Result<OutputWindow, Error> CreateOutputWindow(const interior::ScreenRect& rect,
         return ApplyLayering(handle, s).and_then([&] { return ApplyAffinity(handle, s); }).and_then([&] { return Position(handle, rect, s); });
     };
     return RegisterWindowClass(ClassDescription()).and_then([&] { return CreateHandle(rect, settings); }).and_then([&](UniqueWindow handle) {
-        return Configure(handle.get(), rect, settings).transform([&] { return OutputWindow{ std::move(handle), rect }; });
+        return Configure(handle.get(), rect, settings).transform([&] { return OutputWindow{ std::move(handle) }; });
     });
-}
-
-std::optional<interior::Fraction> SplitRequest(const OutputWindow& window) noexcept
-{
-    // The same three modifiers the hotkeys use. Read as state, not intercepted: nothing is hooked.
-    static constexpr auto AreModifiersHeld = [] [[nodiscard]] () noexcept -> bool {
-        static constexpr auto IsKeyDown = [] [[nodiscard]] (int key) noexcept -> bool { return (::GetAsyncKeyState(key) & 0x8000) != 0; };
-        return std::ranges::all_of(std::array<int, 3>{ VK_CONTROL, VK_MENU, VK_SHIFT }, IsKeyDown);
-    };
-
-    static constexpr auto CursorPosition = [] [[nodiscard]] () noexcept -> std::optional<POINT> {
-        POINT cursor{};
-        if (::GetCursorPos(&cursor) == 0)
-            return std::nullopt;
-        return cursor;
-    };
-
-    static constexpr auto FractionAcross = [] [[nodiscard]] (const interior::ScreenRect& rect, long x) noexcept -> std::optional<interior::Fraction> {
-        const long width = rect.Right().Get() - rect.Left().Get();
-        if (width <= 0)
-            return std::nullopt;
-        const float across = static_cast<float>(x - rect.Left().Get()) / static_cast<float>(width);
-        return interior::FractionTag::Parse(std::clamp(across, 0.0f, 1.0f)).transform([](interior::Fraction f) { return std::optional<interior::Fraction>{ f }; }).value_or(std::nullopt);
-    };
-    if (!AreModifiersHeld())
-        return std::nullopt;
-    return CursorPosition().and_then([&window](POINT cursor) { return FractionAcross(window.rect, cursor.x); });
 }
 
 Status<Error> ApplyWindowSettings(const OutputWindow& window, const WindowSettings& settings) noexcept
@@ -476,14 +450,30 @@ Status<Error> RegisterWindowClass(const WNDCLASSEXW& description) noexcept
     return {};
 }
 
-Status<Error> RegisterHotkeys(const OutputWindow& window) noexcept
+interior::PresetKeyStates SyncPresetHotkeys(const OutputWindow& window, const interior::PresetAssignedMask& assigned, const interior::PresetKeyStates& previous) noexcept
 {
-    static constexpr auto RegisterOne = [] [[nodiscard]] (HWND handle, int id, UINT key) noexcept -> Status<Error> {
-        return CheckBool(::RegisterHotKey(handle, id, MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT, key), ApiCall::RegisterHotKey);
+    static constexpr auto ReleaseSlot = [] [[nodiscard]] (HWND handle, int id, interior::PresetKeyStatus prior) noexcept -> interior::PresetKeyStatus {
+        if (prior == interior::PresetKeyStatus::Registered)
+            (void)::UnregisterHotKey(handle, id);
+        return interior::PresetKeyStatus::Unassigned;
     };
-    return RegisterOne(window.handle.get(), kHotkeyToggleOriginal, 'O').and_then([&] { return RegisterOne(window.handle.get(), kHotkeyToggleSplit, 'C'); }).and_then([&] {
-        return RegisterOne(window.handle.get(), kHotkeyQuit, 'Q');
-    });
+
+    static constexpr auto AcquireSlot = [] [[nodiscard]] (HWND handle, int id, UINT vk, interior::PresetKeyStatus prior) noexcept -> interior::PresetKeyStatus {
+        static constexpr auto TryRegister = [] [[nodiscard]] (HWND hwnd, int hotkeyId, UINT key) noexcept -> interior::PresetKeyStatus {
+            return ::RegisterHotKey(hwnd, hotkeyId, MOD_NOREPEAT, key) != FALSE ? interior::PresetKeyStatus::Registered : interior::PresetKeyStatus::Busy;
+        };
+        if (prior == interior::PresetKeyStatus::Registered)
+            return interior::PresetKeyStatus::Registered;
+        return TryRegister(handle, id, vk);
+    };
+
+    static constexpr auto SyncOne = [] [[nodiscard]] (HWND handle, std::size_t index, bool wanted, interior::PresetKeyStatus prior) noexcept -> interior::PresetKeyStatus {
+        const int id = kHotkeyPresetBase + static_cast<int>(index);
+        const UINT vk = static_cast<UINT>(VK_F1 + static_cast<int>(index));
+        return wanted ? AcquireSlot(handle, id, vk, prior) : ReleaseSlot(handle, id, prior);
+    };
+    const HWND handle = window.handle.get();
+    return infra::Generated<interior::PresetKeyStatus, interior::kPresetSlotCount>([&](std::size_t i) { return SyncOne(handle, i, assigned[i], previous[i]); });
 }
 
 // Puts a window back into every capture on the machine. Only for when our own capture has been told to
@@ -580,16 +570,27 @@ Result<WindowEvents, Error> PumpEvents(const OutputWindow&) noexcept
             static constexpr auto Dispatched = [] [[nodiscard]] (const Pump& p, const MSG& msg) noexcept -> Pump {
                 static constexpr auto Merged = [] [[nodiscard]] (const WindowEvents& a, const WindowEvents& b) noexcept -> WindowEvents {
                     static constexpr auto Either = [] [[nodiscard]] (bool a, bool b) noexcept -> bool { return a || b; };
-                    return WindowEvents{ Either(a.quit, b.quit), Either(a.toggleOriginal, b.toggleOriginal), Either(a.toggleSplit, b.toggleSplit) };
+                    static constexpr auto AppendPresets = [] [[nodiscard]] (const PresetHotkeyEvents& first, const PresetHotkeyEvents& second) noexcept -> PresetHotkeyEvents {
+                        return std::ranges::fold_left(second.Items(), first, [](const PresetHotkeyEvents& acc, interior::PresetSlot slot) { return acc.Push(slot).value_or(acc); });
+                    };
+                    return WindowEvents{ Either(a.quit, b.quit), AppendPresets(a.presetHotkeys, b.presetHotkeys) };
                 };
 
                 static constexpr auto EventsOf = [] [[nodiscard]] (const MSG& msg) noexcept -> WindowEvents {
-                    static constexpr auto EventsOfHotkey = [] [[nodiscard]] (WPARAM id) noexcept -> WindowEvents {
-                        return WindowEvents{ id == static_cast<WPARAM>(kHotkeyQuit), id == static_cast<WPARAM>(kHotkeyToggleOriginal), id == static_cast<WPARAM>(kHotkeyToggleSplit) };
+                    static constexpr auto PresetOfHotkey = [] [[nodiscard]] (WPARAM hotkeyId) noexcept -> PresetHotkeyEvents {
+                        static constexpr auto InPresetRange = [] [[nodiscard]] (WPARAM raw) noexcept -> bool {
+                            return raw >= static_cast<WPARAM>(kHotkeyPresetBase) && raw < static_cast<WPARAM>(kHotkeyPresetBase + static_cast<int>(interior::kPresetSlotCount));
+                        };
+                        if (!InPresetRange(hotkeyId))
+                            return PresetHotkeyEvents{};
+                        const std::uint32_t offset = static_cast<std::uint32_t>(hotkeyId - static_cast<WPARAM>(kHotkeyPresetBase));
+                        return interior::PresetSlotTag::Parse(offset)
+                            .and_then([](interior::PresetSlot s) { return PresetHotkeyEvents{}.Push(s).transform_error([](infra::CapacityExceeded) { return interior::UnitError::SlotOutOfRange; }); })
+                            .value_or(PresetHotkeyEvents{});
                     };
                     if (msg.message == WM_HOTKEY)
-                        return EventsOfHotkey(msg.wParam);
-                    return WindowEvents{ msg.message == WM_QUIT, false, false };
+                        return WindowEvents{ false, PresetOfHotkey(msg.wParam) };
+                    return WindowEvents{ msg.message == WM_QUIT, PresetHotkeyEvents{} };
                 };
                 ::TranslateMessage(&msg);
                 ::DispatchMessageW(&msg);
@@ -605,8 +606,8 @@ Result<WindowEvents, Error> PumpEvents(const OutputWindow&) noexcept
         const BOOL received = ::PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE);
         return Peeked(p, msg, received);
     };
-    const Pump pumped =
-        std::ranges::fold_left(std::views::iota(std::uint32_t{ 0 }, kMaxMessagesPerPump), Pump{ WindowEvents{ false, false, false }, false }, [](const Pump& p, std::uint32_t) { return PumpOne(p); });
+    const Pump pumped = std::ranges::fold_left(std::views::iota(std::uint32_t{ 0 }, kMaxMessagesPerPump), Pump{ WindowEvents{ false, PresetHotkeyEvents{} }, false },
+                                               [](const Pump& p, std::uint32_t) { return PumpOne(p); });
     return pumped.events;
 }
 

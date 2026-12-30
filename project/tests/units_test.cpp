@@ -128,6 +128,12 @@ using namespace interior;
     return first && second && third;
 }
 
+[[nodiscard]] bool PresetSlotAcceptsTwelveSlots(infra::RngState& rng) noexcept
+{
+    const std::uint32_t raw = proptest::DrawBelow(rng, 32);
+    return PresetSlotTag::Parse(raw).has_value() == (raw < kPresetSlotCount);
+}
+
 } // namespace
 
 std::uint32_t UnitsSuite(std::uint64_t seed) noexcept
@@ -146,6 +152,7 @@ std::uint32_t UnitsSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("DriverVersion unpacks the DXGI value high to low", seed, 500, DriverVersionUnpacksHighToLow));
     failures += Failures(proptest::ForAll("NVIDIA driver number follows the public convention", seed, 500, NvidiaNumberFollowsConvention));
     failures += Failures(proptest::ForAll("Known drivers map to their public numbers", seed, 1, KnownDriversMapToKnownNumbers));
+    failures += Failures(proptest::ForAll("PresetSlot accepts 0..11", seed, 64, PresetSlotAcceptsTwelveSlots));
     return failures;
 }
 

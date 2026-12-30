@@ -176,7 +176,7 @@ Result<TrustedFile, Error> OpenTrusted(const interior::FilePath& path, ModelKind
 
         // Asked of the handle already held rather than of the path, so it cannot be answered about another file.
         // WAIVER(R1): every field is named, including the ones that want nothing, which is the point of it.
-        static constexpr auto RequestFor = [] [[nodiscard]] (WINTRUST_FILE_INFO * file, WINTRUST_SIGNATURE_SETTINGS * settings) noexcept -> WINTRUST_DATA {
+        static constexpr auto RequestFor = [] [[nodiscard]] (WINTRUST_FILE_INFO* file, WINTRUST_SIGNATURE_SETTINGS* settings) noexcept -> WINTRUST_DATA {
             WINTRUST_DATA request{}; // WAIVER(R2): a request record filled once, before it is asked.
             request.cbStruct = sizeof(WINTRUST_DATA);
             request.pPolicyCallbackData = nullptr;
@@ -194,15 +194,15 @@ Result<TrustedFile, Error> OpenTrusted(const interior::FilePath& path, ModelKind
             return request;
         };
 
-        static constexpr auto Answered = [] [[nodiscard]] (WINTRUST_DATA & request, ModelKind kind) noexcept -> Result<Signature, Error> {
+        static constexpr auto Answered = [] [[nodiscard]] (WINTRUST_DATA& request, ModelKind kind) noexcept -> Result<Signature, Error> {
             // Who signed: the signer's certificate has to be NVIDIA Corporation by common name, and its chain,
             // built again here under stricter terms than Windows applied, has to reach a root on Microsoft's own list.
             static constexpr auto Judged = [] [[nodiscard]] (HANDLE state) noexcept -> Found {
-                static constexpr auto SignerOf = [] [[nodiscard]] (CRYPT_PROVIDER_DATA * provider) noexcept -> CRYPT_PROVIDER_SGNR* {
+                static constexpr auto SignerOf = [] [[nodiscard]] (CRYPT_PROVIDER_DATA* provider) noexcept -> CRYPT_PROVIDER_SGNR* {
                     return provider == nullptr ? nullptr : ::WTHelperGetProvSignerFromChain(provider, 0, FALSE, 0);
                 };
 
-                static constexpr auto CertificateOf = [] [[nodiscard]] (CRYPT_PROVIDER_SGNR * signer) noexcept -> CRYPT_PROVIDER_CERT* {
+                static constexpr auto CertificateOf = [] [[nodiscard]] (CRYPT_PROVIDER_SGNR* signer) noexcept -> CRYPT_PROVIDER_CERT* {
                     return signer == nullptr ? nullptr : ::WTHelperGetProvCertFromChain(signer, 0);
                 };
 
@@ -304,7 +304,7 @@ Result<TrustedFile, Error> OpenTrusted(const interior::FilePath& path, ModelKind
             return answer;
         };
 
-        static constexpr auto Checked = [] [[nodiscard]] (WINTRUST_FILE_INFO * file, DWORD index, DWORD flags, ModelKind kind) noexcept -> Result<Signature, Error> {
+        static constexpr auto Checked = [] [[nodiscard]] (WINTRUST_FILE_INFO* file, DWORD index, DWORD flags, ModelKind kind) noexcept -> Result<Signature, Error> {
             WINTRUST_SIGNATURE_SETTINGS settings = SettingsFor(index, flags); // WAIVER(R2): the call writes the count into it.
             WINTRUST_DATA request = RequestFor(file, &settings);              // WAIVER(R2): the call writes its state into the record it is given.
             return Answered(request, kind);
@@ -312,8 +312,8 @@ Result<TrustedFile, Error> OpenTrusted(const interior::FilePath& path, ModelKind
 
         // The signatures after the first, each verified on its own. The fold keeps the best signer found so
         // far, and a signature that is not trusted ends it with that refusal.
-        static constexpr auto Rest = [] [[nodiscard]] (WINTRUST_FILE_INFO * file, const Signature& first, ModelKind kind) noexcept -> Status<Error> {
-            static constexpr auto Best = [] [[nodiscard]] (WINTRUST_FILE_INFO * file, const Signature& first, ModelKind kind) noexcept -> Result<Found, Error> {
+        static constexpr auto Rest = [] [[nodiscard]] (WINTRUST_FILE_INFO* file, const Signature& first, ModelKind kind) noexcept -> Status<Error> {
+            static constexpr auto Best = [] [[nodiscard]] (WINTRUST_FILE_INFO* file, const Signature& first, ModelKind kind) noexcept -> Result<Found, Error> {
                 return std::ranges::fold_left(std::views::iota(DWORD{ 1 }, first.secondaries + 1), Result<Found, Error>{ first.found }, [file, kind](Result<Found, Error> best, DWORD index) {
                     return best.and_then(
                         [file, kind, index](const Found& found) { return Checked(file, index, WSS_VERIFY_SPECIFIC, kind).transform([found](const Signature& s) { return Better(found, s.found); }); });

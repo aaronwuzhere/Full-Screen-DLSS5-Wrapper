@@ -2,6 +2,7 @@
 #include "effects/real/com.h"
 #include "infrastructure/bounded_vector.h"
 #include "interior/options.h"
+#include "interior/presets.h"
 #include "interior/sweep.h"
 
 #include <array>
@@ -16,9 +17,9 @@ struct FontDeleter
 using UniqueFont = std::unique_ptr<std::remove_pointer_t<HFONT>, FontDeleter>;
 
 // The panel's pages: the model's own tuning, what is captured and where it is shown, the choices worth
-// having but rarely worth changing, and what the program is and where its source is. Inert holds what
-// changes nothing on a desktop; --show-inert asks for it, so it comes last.
-enum class Page : std::size_t { Model, View, Advanced, Capture, About, Inert, Count };
+// having but rarely worth changing, saved F1-F12 presets, and what the program is and where its source is.
+// Inert holds what changes nothing on a desktop; --show-inert asks for it, so it comes last.
+enum class Page : std::size_t { Model, View, Advanced, Capture, Presets, About, Inert, Count };
 
 // A number the operator sets: a slider to sweep it, a box to type it, arrows to step it.
 enum class Field : std::size_t { Intensity, LocalStructure, LocalTone, Skin, MvScaleX, MvScaleY, Split, DepthValue, ResetThreshold, MvLevel, SrPreset, Passes, Count };
@@ -58,9 +59,9 @@ enum class Pick : std::size_t { Window, Count };
 // and the comparison capture, which runs settings through their values.
 enum class Frame : std::size_t { Tone, Skin, Compare, Comparison, Count };
 
-// A line or a few of text: the About page's, one with a link to the repository in it, and what a
-// comparison capture does, at the top of its box.
-enum class Note : std::size_t { Title, Purpose, Repository, Comparison, Count };
+// A line or a few of text: the About page's, one with a link to the repository in it, what a comparison
+// capture does at the top of its box, and how F1-F12 presets work on the Presets page.
+enum class Note : std::size_t { Title, Purpose, Repository, Comparison, PresetsKeys, PresetsSaving, Count };
 
 // A bar that fills as a comparison capture goes along.
 enum class Progress : std::size_t { Comparison, Count };
@@ -86,6 +87,7 @@ constexpr std::size_t kActionCount = static_cast<std::size_t>(Action::Count);
 constexpr std::size_t kSweepCount = interior::kSweepParameterCount;
 constexpr std::size_t kProgressCount = static_cast<std::size_t>(Progress::Count);
 constexpr std::size_t kHeadingCount = static_cast<std::size_t>(Heading::Count);
+constexpr std::size_t kPresetCount = interior::kPresetSlotCount;
 constexpr std::size_t kListCount = static_cast<std::size_t>(List::Count);
 constexpr std::size_t kMaxListChoices = 20;
 constexpr std::size_t kMaxChoices = 4;
@@ -110,7 +112,11 @@ struct PanelFindings
     bool superResolution;                          // whether the driver offers it at all; without it the choice is shown but greyed
     bool opticalFlow;                              // whether this build carries the NVIDIA Optical Flow backend; without it that choice is shown but greyed
     bool modelAsNamed;                             // whether nvngx_dlssnr.dll calls its product what the model is called; without that it runs, under a warning
+    interior::Fraction split;                      // where the split-view divider starts
     interior::DirectoryPath captureFolder;         // where captures go until the operator names another folder
+    bool captureAllParameters;                     // whether every parameter starts in a capture's name
+    bool captureCursor;                            // whether captures start drawing the cursor
+    interior::SweepSpec sweeps;                    // which comparison axes and counts start checked
     std::optional<interior::MonitorHandle> window; // the window this session is working on, when it is working on one
 };
 
@@ -144,7 +150,7 @@ struct ControlPanel
     std::array<std::array<HWND, kMaxListChoices>, kListCount> listChoices;
     std::array<std::size_t, kListCount> listCounts;
     std::array<HWND, kFrameCount> frames; // each lies under the rows it surrounds, drawn last so it clips none of them
-    std::array<HWND, kNoteCount> notes;   // the About page's text; a link in it is opened by the panel's own window procedure
+    std::array<HWND, kNoteCount> notes;   // the About and Presets pages' text; a link in it is opened by the panel's own window procedure
     std::array<HWND, kFolderCount> folderLabels;
     std::array<HWND, kFolderCount> folderBoxes;
     std::array<HWND, kFolderCount> folderBrowsers; // each holds the box beside it, which the folder it browses for goes into
@@ -156,6 +162,10 @@ struct ControlPanel
     HWND comparisonLabel; // how many pictures a comparison capture would take, or how far the one under way has got
     std::array<HWND, kProgressCount> progress;
     std::array<HWND, kHeadingCount> headings;
+    std::array<HWND, kPresetCount> presetLabels;
+    std::array<HWND, kPresetCount> presetToggles;
+    std::array<HWND, kPresetCount> presetSaves;
+    std::array<HWND, kPresetCount> presetClears;
     // Two settings the panel carries but does not show: off, each spoils the picture rather than changing
     // it, so they are the command line's to set and the panel's to pass on unaltered.
     bool displayAffinity;
@@ -189,8 +199,16 @@ struct CaptureRequest
     ComparisonRequest comparison;
 };
 
-// What the panel says this frame: the settings that take effect at once, the view they belong to, and what
-// the capture was asked for.
+// Button clicks latched on the Presets page since the panel was last read.
+struct PresetPanelActions
+{
+    std::array<bool, kPresetCount> toggled;
+    std::array<bool, kPresetCount> saved;
+    std::array<bool, kPresetCount> cleared;
+};
+
+// What the panel says this frame: the settings that take effect at once, the view they belong to, what the
+// capture was asked for, and any preset slot clicks.
 struct PanelReading
 {
     interior::LiveSettings live;
@@ -198,6 +216,7 @@ struct PanelReading
     interior::DisplayMode display;
     interior::Fraction split;
     CaptureRequest capture;
+    PresetPanelActions presets;
 };
 
 [[nodiscard]] infra::Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options, const interior::LiveSettings& live, interior::DisplayMode display,
@@ -206,6 +225,18 @@ struct PanelReading
 // Reads every control and settles any disagreement between a slider, its box and its arrows, writing the
 // answer back to all three. A value a unit refuses keeps what `current` holds.
 [[nodiscard]] PanelReading ReadControlPanel(const ControlPanel& panel, const interior::LiveSettings& current) noexcept;
+
+// Reads every configurable setting across the panel's tabs into a single preset record.
+[[nodiscard]] interior::PresetSettings ReadPresetSettings(const ControlPanel& panel, const interior::LiveSettings& current) noexcept;
+
+// Writes every setting of a saved preset back into the panel's controls, including any focused edit box.
+void ApplyPresetSettings(const ControlPanel& panel, const interior::PresetSettings& settings) noexcept;
+
+// Flips the "Enable the model" switch without disturbing the rest of the panel.
+void ApplyModelEnabled(const ControlPanel& panel, bool enabled) noexcept;
+
+// Updates the F1 through F12 summary lines and Toggle/Clear button states on the Presets page.
+void ApplyPresetStatuses(const ControlPanel& panel, const interior::PresetState& state, const interior::PresetKeyStates& keys) noexcept;
 
 // The settings that decide what a session is built from, as a line of their own. A session watches this
 // for a change: the rest of the panel it can follow while it runs, this it can only be rebuilt for.
@@ -220,10 +251,6 @@ void ReleaseWindow(const ControlPanel& panel) noexcept;
 
 // The command line the start-up page describes, for the session the operator has asked for.
 [[nodiscard]] interior::CommandLine RestartCommandLine(const ControlPanel& panel, const interior::Options& options) noexcept;
-
-// Moves the panel's own controls, so the hotkeys and the divider drag stay in step with what it shows.
-void ApplyDisplay(const ControlPanel& panel, interior::DisplayMode display) noexcept;
-void ApplySplit(const ControlPanel& panel, interior::Fraction split) noexcept;
 
 // Shows whether a recording is under way and for how long: the record button reads as the way to stop it,
 // and the time runs beside it. Nothing means none is.

@@ -163,9 +163,9 @@ Status<Error> RequireCaptureSupport() noexcept
 Result<Capture, Error> CreateCapture(const GpuDevice& gpu, const interior::ScreenRect& canvasRect, const interior::Extent& canvasExtent, const interior::MonitorList& monitors,
                                      const CaptureSettings& settings, std::span<const HWND> ours) noexcept
 {
-    static constexpr auto StartAll = [] [[nodiscard]] (WGD11::IDirect3DDevice * device, const interior::MonitorList& monitors, const CaptureSettings& settings,
+    static constexpr auto StartAll = [] [[nodiscard]] (WGD11::IDirect3DDevice* device, const interior::MonitorList& monitors, const CaptureSettings& settings,
                                                        std::span<const HWND> ours) noexcept -> Result<Sessions, Error> {
-        static constexpr auto StartSession = [] [[nodiscard]] (WGD11::IDirect3DDevice * device, const interior::MonitorInfo& monitor, const CaptureSettings& settings,
+        static constexpr auto StartSession = [] [[nodiscard]] (WGD11::IDirect3DDevice* device, const interior::MonitorInfo& monitor, const CaptureSettings& settings,
                                                                std::span<const HWND> ours) noexcept -> Result<MonitorSession, Error> {
             static constexpr auto ItemFor = [] [[nodiscard]] (const interior::MonitorInfo& monitor) noexcept -> Result<Com<WGC::IGraphicsCaptureItem>, Error> {
                 static constexpr auto ItemInterop = [] [[nodiscard]] () noexcept -> Result<Com<IGraphicsCaptureItemInterop>, Error> {
@@ -187,20 +187,20 @@ Result<Capture, Error> CreateCapture(const GpuDevice& gpu, const interior::Scree
                 });
             };
 
-            static constexpr auto PoolFor = [] [[nodiscard]] (WGD11::IDirect3DDevice * device, WGC::IGraphicsCaptureItem * item) noexcept -> Result<Com<WGC::IDirect3D11CaptureFramePool>, Error> {
+            static constexpr auto PoolFor = [] [[nodiscard]] (WGD11::IDirect3DDevice* device, WGC::IGraphicsCaptureItem* item) noexcept -> Result<Com<WGC::IDirect3D11CaptureFramePool>, Error> {
                 static constexpr auto PoolStatics = [] [[nodiscard]] () noexcept -> Result<Com<WGC::IDirect3D11CaptureFramePoolStatics2>, Error> {
                     Com<WGC::IDirect3D11CaptureFramePoolStatics2> statics;
                     return ActivationFactory(kPoolClass, IID_PPV_ARGS(&statics)).transform([&statics] { return statics; });
                 };
 
-                static constexpr auto SizeOf = [] [[nodiscard]] (WGC::IGraphicsCaptureItem * item) noexcept -> Result<ABI::Windows::Graphics::SizeInt32, Error> {
+                static constexpr auto SizeOf = [] [[nodiscard]] (WGC::IGraphicsCaptureItem* item) noexcept -> Result<ABI::Windows::Graphics::SizeInt32, Error> {
                     ABI::Windows::Graphics::SizeInt32 size{};
                     return Check(item->get_Size(&size), ApiCall::GetContentSize).transform([&size] { return size; });
                 };
 
                 // A window that is closing answers with a size of nothing, and a pool of that size is refused with an
                 // invalid argument. It is caught here so the session can fall back rather than fail with a dialog.
-                static constexpr auto PoolOf = [] [[nodiscard]] (WGD11::IDirect3DDevice * device, WGC::IDirect3D11CaptureFramePoolStatics2 * statics,
+                static constexpr auto PoolOf = [] [[nodiscard]] (WGD11::IDirect3DDevice* device, WGC::IDirect3D11CaptureFramePoolStatics2* statics,
                                                                  ABI::Windows::Graphics::SizeInt32 size) noexcept -> Result<Com<WGC::IDirect3D11CaptureFramePool>, Error> {
                     static constexpr auto HasArea = [] [[nodiscard]] (ABI::Windows::Graphics::SizeInt32 size) noexcept -> bool { return size.Width > 0 && size.Height > 0; };
                     if (!HasArea(size))
@@ -214,11 +214,11 @@ Result<Capture, Error> CreateCapture(const GpuDevice& gpu, const interior::Scree
                 });
             };
 
-            static constexpr auto SessionFor = [] [[nodiscard]] (WGC::IDirect3D11CaptureFramePool * pool, WGC::IGraphicsCaptureItem * item, const CaptureSettings& settings,
+            static constexpr auto SessionFor = [] [[nodiscard]] (WGC::IDirect3D11CaptureFramePool* pool, WGC::IGraphicsCaptureItem* item, const CaptureSettings& settings,
                                                                  std::span<const HWND> ours) noexcept -> Result<Started, Error> {
                 // The list is handed over twice, because a session that takes it while stopped need not be the one that
                 // reads it while running. Either time sticking is enough for the windows to be uncovered.
-                static constexpr auto ExcludedAgain = [] [[nodiscard]] (WGC::IGraphicsCaptureSession * session, std::span<const HWND> ours, bool before) noexcept -> bool {
+                static constexpr auto ExcludedAgain = [] [[nodiscard]] (WGC::IGraphicsCaptureSession* session, std::span<const HWND> ours, bool before) noexcept -> bool {
                     NoteExclusionList(session, "--- after StartCapture");
                     const bool after = ExcludeWindowsFrom(session, ours);
                     return after || before;
@@ -368,7 +368,7 @@ Status<Error> ApplyCaptureSettings(const Capture& capture, const CaptureSettings
 Result<bool, Error> AcquireFrames(const Capture& capture, interior::FrameNumber number) noexcept
 {
     static constexpr auto CollectPending = [] [[nodiscard]] (const Capture& capture) noexcept -> Result<PendingList, Error> {
-        static constexpr auto LatestFrame = [] [[nodiscard]] (WGC::IDirect3D11CaptureFramePool * pool) noexcept -> Result<Com<WGC::IDirect3D11CaptureFrame>, Error> {
+        static constexpr auto LatestFrame = [] [[nodiscard]] (WGC::IDirect3D11CaptureFramePool* pool) noexcept -> Result<Com<WGC::IDirect3D11CaptureFrame>, Error> {
             static constexpr auto DrainOne = [] [[nodiscard]] (const Drain& d, WGC::IDirect3D11CaptureFramePool* pool) noexcept -> Result<Drain, Error> {
                 static constexpr auto Received = [] [[nodiscard]] (const Drain& d, const Com<WGC::IDirect3D11CaptureFrame>& next) noexcept -> Result<Drain, Error> {
                     static constexpr auto Replace = [] [[nodiscard]] (const Drain& d, const Com<WGC::IDirect3D11CaptureFrame>& next) noexcept -> Result<Drain, Error> {
@@ -390,7 +390,7 @@ Result<bool, Error> AcquireFrames(const Capture& capture, interior::FrameNumber 
 
         static constexpr auto AppendPending = [] [[nodiscard]] (const PendingList& acc, const MonitorSession& session,
                                                                 const Com<WGC::IDirect3D11CaptureFrame>& frame) noexcept -> Result<PendingList, Error> {
-            static constexpr auto TextureOf = [] [[nodiscard]] (WGC::IDirect3D11CaptureFrame * frame) noexcept -> Result<Com<ID3D11Texture2D>, Error> {
+            static constexpr auto TextureOf = [] [[nodiscard]] (WGC::IDirect3D11CaptureFrame* frame) noexcept -> Result<Com<ID3D11Texture2D>, Error> {
                 Com<WGD11::IDirect3DSurface> surface;
                 return Check(frame->get_Surface(&surface), ApiCall::GetSurface)
                     .and_then([&] { return As<Windows::Graphics::DirectX::Direct3D11::IDirect3DDxgiInterfaceAccess>(surface, ApiCall::GetInterface); })

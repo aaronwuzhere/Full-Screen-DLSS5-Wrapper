@@ -2,6 +2,7 @@
 
 #include "infrastructure/text.h"
 #include "interior/driver.h"
+#include "interior/presets.h"
 
 namespace real {
 
@@ -46,7 +47,6 @@ std::string_view Describe(ApiCall call) noexcept
     case ApiCall::RegisterClassExW: return "RegisterClassExW";
     case ApiCall::CreateWindowExW: return "CreateWindowExW";
     case ApiCall::SetWindowDisplayAffinity: return "SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)";
-    case ApiCall::RegisterHotKey: return "RegisterHotKey";
     case ApiCall::CreateProcess: return "CreateProcessW";
     case ApiCall::RoInitialize: return "RoInitialize";
     case ApiCall::SetEnvironmentVariable: return "SetEnvironmentVariableW";
@@ -160,6 +160,20 @@ std::string_view Describe(ApiCall call) noexcept
     case ApiCall::MfWriteSample: return "IMFSinkWriter::WriteSample";
     case ApiCall::MfFinalize: return "IMFSinkWriter::Finalize";
     case ApiCall::PngWriteTimeout: return "the picture writer took longer than a minute over one picture, so it is taken to be stuck";
+    case ApiCall::PresetPathTooLong: return "the preset file path is longer than a path may be";
+    case ApiCall::OpenPresetFile: return "opening the preset file";
+    case ApiCall::ReadPresetFile: return "reading the preset file";
+    case ApiCall::PresetFileTooLarge: return "the preset file exceeds the maximum supported size";
+    case ApiCall::ParsePresetFile: return "parsing the preset file";
+    case ApiCall::WritePresetFile: return "writing the preset file";
+    case ApiCall::ReplacePresetFile: return "replacing the preset file";
+    case ApiCall::StartupPathTooLong: return "the settings file path is longer than a path may be";
+    case ApiCall::OpenStartupFile: return "opening the settings file";
+    case ApiCall::ReadStartupFile: return "reading the settings file";
+    case ApiCall::StartupFileTooLarge: return "the settings file exceeds the maximum supported size";
+    case ApiCall::ParseStartupFile: return "parsing the settings file";
+    case ApiCall::WriteStartupFile: return "writing the settings file";
+    case ApiCall::ReplaceStartupFile: return "replacing the settings file";
     }
     return "unknown call";
 }
@@ -213,6 +227,10 @@ ErrorText Describe(const Error& error) noexcept
         return RootText("nvofapi64.dll", error.code);
     if (error.call == ApiCall::RuntimeRootNotTrusted)
         return RootText("the NGX runtime beside the program (_nvngx.dll or nvngx.dll)", error.code);
+    if (error.call == ApiCall::ParsePresetFile)
+        return infra::Formatted<ErrorText::Capacity>("preset file line {}: {}", error.code >> 8u, interior::Describe(static_cast<interior::PresetParseErrorKind>(error.code & 0xFFu)));
+    if (error.call == ApiCall::ParseStartupFile)
+        return infra::Formatted<ErrorText::Capacity>("settings file line {}: {}", error.code >> 8u, interior::Describe(static_cast<interior::PresetParseErrorKind>(error.code & 0xFFu)));
     // No call fails with a code of zero, so a zero is an error that has said all it has to say.
     if (error.code == 0)
         return infra::Formatted<ErrorText::Capacity>("{}", Describe(error.call));

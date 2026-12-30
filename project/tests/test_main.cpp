@@ -16,8 +16,8 @@ namespace {
 int main(int argc, char** argv)
 {
     const std::uint64_t seed = SeedFromArgs(argc, argv);
-    const std::array<tests::Suite, 8> suites{ tests::UnitsSuite, tests::OptionsSuite,    tests::MonitorsSuite,    tests::PlanSuite,
-                                              tests::FrameSuite, tests::SimulationSuite, tests::CaptureNameSuite, tests::SweepSuite };
+    const std::array<tests::Suite, 9> suites{ tests::UnitsSuite,      tests::OptionsSuite,     tests::MonitorsSuite, tests::PlanSuite,   tests::FrameSuite,
+                                              tests::SimulationSuite, tests::CaptureNameSuite, tests::SweepSuite,    tests::PresetsSuite };
     std::uint32_t failures = 0;
     for (const tests::Suite suite : suites) // WAIVER(R2): test driver loop.
         failures += suite(seed);

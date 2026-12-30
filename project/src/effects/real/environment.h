@@ -45,11 +45,23 @@ struct EnvironmentSettings
     interior::ScreenRect source;                     // where what is captured is on the screen, which is where a picture's top-left pixel is
 };
 
+struct PresetSession
+{
+    interior::DirectoryPath executableDirectory;
+    interior::PresetState state;
+    interior::PresetKeyStates keys;
+    std::array<bool, interior::kPresetSlotCount> busyWarned;
+    interior::SrMode configuredSr;
+    interior::StartupState currentStartup;
+    std::optional<interior::StartupState> savedStartup;
+    interior::Instant startupChangedAt;
+};
+
 class RealEnvironment final
 {
 public:
-    RealEnvironment(HeldFiles held, Gpu gpu, const interior::SessionPlan& plan, OutputWindow window, const ControlPanel* panel, const Console& console, const EnvironmentSettings& settings,
-                    const interior::Options& options, std::uint32_t finestPixels, interior::FenceValue fence, interior::Instant start) noexcept;
+    RealEnvironment(HeldFiles held, Gpu gpu, const interior::SessionPlan& plan, OutputWindow window, const ControlPanel* panel, PresetSession& presets, const Console& console,
+                    const EnvironmentSettings& settings, const interior::Options& options, std::uint32_t finestPixels, interior::FenceValue fence, interior::Instant start) noexcept;
 
     [[nodiscard]] infra::Result<FrameStart, Error> BeginFrame(const interior::FrameState& state) noexcept;
     [[nodiscard]] infra::Result<ExecutionReport, Error> Execute(const interior::FramePlan& plan) noexcept;
@@ -88,6 +100,9 @@ private:
     [[nodiscard]] infra::Status<Error> StoppedRecording() noexcept;
     [[nodiscard]] infra::Status<Error> ShowRecording() noexcept;
     [[nodiscard]] infra::Result<FrameStart, Error> Began(const Begun& begun) noexcept;
+    [[nodiscard]] interior::StartupState SnapshotStartup(const std::optional<PanelReading>& reading) const noexcept;
+    [[nodiscard]] infra::Status<Error> AutosavedStartup(const std::optional<PanelReading>& reading) noexcept;
+    [[nodiscard]] infra::Status<Error> FlushedStartup() noexcept;
     [[nodiscard]] infra::Status<Error> Resurfaced(const interior::SurfaceSettings& surface) noexcept;
     [[nodiscard]] infra::Status<Error> SettledIfRead(const std::optional<PanelReading>& reading) noexcept;
     [[nodiscard]] infra::Status<Error> Settled(const PanelReading& reading) noexcept;
@@ -106,6 +121,7 @@ private:
     void FollowedTo(const std::optional<interior::ScreenRect>& bounds, interior::Instant now) noexcept;
     void Settling(const interior::Extent& size, interior::Instant now) noexcept;
     void Reconsidered(interior::Instant now) noexcept;
+    void RequestModelRebuildIfNeeded(const std::optional<PanelReading>& reading) noexcept;
     void Considering(const interior::CommandLine& shape, interior::Instant now) noexcept;
     void Asked(const interior::CommandLine& shape, interior::Instant now) noexcept;
     [[nodiscard]] bool AsksForAnother(const interior::CommandLine& shape, interior::Instant now) const noexcept;
@@ -123,7 +139,8 @@ private:
     interior::SessionPlan plan_;
     OutputWindow window_;
     const ControlPanel* panel_; // borrowed: the panel outlives the session, so a rebuilt one keeps its place
-    Console console_;
+    PresetSession& presets_;    // borrowed: saved presets and active F-key state outlive individual sessions
+    Console console_;           // WAIVER(R2): minimum log level follows surface settings when changed at runtime.
     std::uint32_t finestPixels_;
     FrameContext frame_;                      // WAIVER(R2): per-frame bookkeeping of the effect layer, replaced whole by BeginFrame and Execute.
     Statistics stats_;                        // WAIVER(R2): throughput counters, replaced whole once per frame.
@@ -147,7 +164,7 @@ private:
 };
 
 [[nodiscard]] infra::Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice device, std::optional<NgxRuntime> runtime, const interior::SessionPlan& plan,
-                                                                      const interior::Geometry& geometry, OutputWindow window, const ControlPanel* panel, const EnvironmentSettings& settings,
-                                                                      const interior::Options& options, const Console& console) noexcept;
+                                                                      const interior::Geometry& geometry, OutputWindow window, const ControlPanel* panel, PresetSession& presets,
+                                                                      const EnvironmentSettings& settings, const interior::Options& options, const Console& console) noexcept;
 
 } // namespace real

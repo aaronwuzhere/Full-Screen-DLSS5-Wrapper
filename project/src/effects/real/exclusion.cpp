@@ -360,13 +360,13 @@ void NoteHeld(IWindowIdVectorView* held) noexcept
 
 [[nodiscard]] bool Told(IDisplaySession* display, const WindowIds& ids, std::size_t count) noexcept
 {
-    static constexpr auto HoldsAll = [] [[nodiscard]] (IDisplaySession * display, const WindowIds& ids, std::size_t count) noexcept -> bool {
+    static constexpr auto HoldsAll = [] [[nodiscard]] (IDisplaySession* display, const WindowIds& ids, std::size_t count) noexcept -> bool {
         // Read back what the session says it is excluding and look for our own windows in it. Uncovering a window
         // on the strength of a call that quietly did nothing would put the overlay back into its own capture.
         static constexpr auto CameBack = [] [[nodiscard]] (HRESULT hr, const Com<IWindowIdVectorView>& held) noexcept -> bool { return SUCCEEDED(hr) && held != nullptr; };
 
         static constexpr auto Searched = [] [[nodiscard]] (const Com<IWindowIdVectorView>& held, const WindowIds& ids, std::size_t count) noexcept -> bool {
-            static constexpr auto NamesAll = [] [[nodiscard]] (IWindowIdVectorView * held, const WindowIds& ids, std::size_t count) noexcept -> bool {
+            static constexpr auto NamesAll = [] [[nodiscard]] (IWindowIdVectorView* held, const WindowIds& ids, std::size_t count) noexcept -> bool {
                 return std::ranges::all_of(std::span<const WindowId>(ids.data(), count), [held](WindowId id) { return Names(held, id); });
             };
             NoteHeld(held.Get());
@@ -380,7 +380,7 @@ void NoteHeld(IWindowIdVectorView* held) noexcept
         return Searched(held, ids, count);
     };
 
-    static constexpr auto Handing = [] [[nodiscard]] (IDisplaySession * display, const WindowIds& ids, std::size_t count) noexcept -> HRESULT {
+    static constexpr auto Handing = [] [[nodiscard]] (IDisplaySession* display, const WindowIds& ids, std::size_t count) noexcept -> HRESULT {
         UINT64 iteration = 0;
         TheList().Reset(ids, count);
         const HRESULT hr = display->SetWindowExclusionList(&TheList(), &iteration);
@@ -462,8 +462,8 @@ void NoteExclusionList(IGraphicsCaptureSession* session, const char* when) noexc
 
 bool ExcludeWindowsFrom(IGraphicsCaptureSession* session, std::span<const HWND> windows) noexcept
 {
-    static constexpr auto Listed = [] [[nodiscard]] (IDisplaySession * display, std::span<const HWND> windows) noexcept -> bool {
-        static constexpr auto ToldIfAny = [] [[nodiscard]] (IDisplaySession * display, const WindowIds& ids, std::size_t count) noexcept -> bool { return count != 0 && Told(display, ids, count); };
+    static constexpr auto Listed = [] [[nodiscard]] (IDisplaySession* display, std::span<const HWND> windows) noexcept -> bool {
+        static constexpr auto ToldIfAny = [] [[nodiscard]] (IDisplaySession* display, const WindowIds& ids, std::size_t count) noexcept -> bool { return count != 0 && Told(display, ids, count); };
         WindowIds ids{}; // WAIVER(R2): a local list filled once, before it is handed over.
         const std::size_t count = Filled(ids, windows);
         NoteOne("windows converted", count);

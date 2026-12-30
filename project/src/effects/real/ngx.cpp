@@ -199,7 +199,7 @@ struct OptimalSettings
 
 [[nodiscard]] Result<Feature, Error> Created(NVSDK_NGX_Handle* raw, NVSDK_NGX_Result result) noexcept
 {
-    static constexpr auto OwnedFeature = [] [[nodiscard]] (NVSDK_NGX_Handle * raw) noexcept -> Result<Feature, Error> {
+    static constexpr auto OwnedFeature = [] [[nodiscard]] (NVSDK_NGX_Handle* raw) noexcept -> Result<Feature, Error> {
         if (raw == nullptr)
             return Fail(Error{ ApiCall::NgxCreateFeature, 0 });
         return Feature(raw);
@@ -306,7 +306,7 @@ Result<NgxRuntime, Error> CreateNgxRuntime(const GpuDevice& gpu, const NgxSettin
 
     static constexpr auto Initialized = [] [[nodiscard]] (const GpuDevice& gpu, const std::shared_ptr<const NgxPaths>& paths) noexcept -> Result<NgxRuntime, Error> {
         static constexpr auto CapabilityParameters = [] [[nodiscard]] () noexcept -> Result<NgxParameters, Error> {
-            static constexpr auto OwnedParameters = [] [[nodiscard]] (NVSDK_NGX_Parameter * raw) noexcept -> Result<NgxParameters, Error> {
+            static constexpr auto OwnedParameters = [] [[nodiscard]] (NVSDK_NGX_Parameter* raw) noexcept -> Result<NgxParameters, Error> {
                 if (raw == nullptr)
                     return Fail(Error{ ApiCall::NgxGetCapabilityParameters, 0 });
                 return NgxParameters(raw);
@@ -365,7 +365,7 @@ std::optional<std::uint32_t> NeuralRenderingPresetCount(const NgxRuntime& runtim
 
 interior::QualityTable QualityTableFor(const NgxRuntime& runtime, const interior::Extent& target) noexcept
 {
-    static constexpr auto Optimal = [] [[nodiscard]] (NVSDK_NGX_Parameter * p, const interior::Extent& target, NVSDK_NGX_PerfQuality_Value quality) noexcept -> OptimalSettings {
+    static constexpr auto Optimal = [] [[nodiscard]] (NVSDK_NGX_Parameter* p, const interior::Extent& target, NVSDK_NGX_PerfQuality_Value quality) noexcept -> OptimalSettings {
         OptimalSettings o{};
         o.result =
             NGX_DLSS_GET_OPTIMAL_SETTINGS(p, target.width.Get(), target.height.Get(), quality, &o.optimalWidth, &o.optimalHeight, &o.maxWidth, &o.maxHeight, &o.minWidth, &o.minHeight, &o.sharpness);
@@ -396,7 +396,7 @@ interior::QualityTable QualityTableFor(const NgxRuntime& runtime, const interior
 
 Result<Feature, Error> CreateSuperResolution(const NgxRuntime& runtime, ID3D12GraphicsCommandList* list, const interior::SrChoice& choice) noexcept
 {
-    static constexpr auto WritePresets = [] [[nodiscard]] (NVSDK_NGX_Parameter * p, interior::SrPreset preset) noexcept -> Status<Error> {
+    static constexpr auto WritePresets = [] [[nodiscard]] (NVSDK_NGX_Parameter* p, interior::SrPreset preset) noexcept -> Status<Error> {
         if (preset.Get() == 0)
             return {};
         return infra::ForEach(kPresetNames, Status<Error>{}, [p, preset](const char* name) { return WriteVerified(p, name, NgxSlot{ preset.Get() }); });

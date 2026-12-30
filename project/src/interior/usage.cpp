@@ -120,10 +120,7 @@ std::string_view UsageText() noexcept
            "Every failure stops the program with a message; there are no silent fallbacks.\n"
            "\n"
            "Hotkeys (global, registered with RegisterHotKey)\n"
-           "  Ctrl+Alt+Shift+O           Toggle between the processed and the original picture\n"
-           "  Ctrl+Alt+Shift+C           Toggle the split comparison view\n"
-           "  Ctrl+Alt+Shift+Q           Quit\n"
-           "  Ctrl+Alt+Shift + mouse     Drag the split divider; no click, so the desktop keeps its input\n";
+           "  F1..F12                    Toggle or switch saved presets (unassigned keys pass through)\n";
     // clang-format on
 }
 

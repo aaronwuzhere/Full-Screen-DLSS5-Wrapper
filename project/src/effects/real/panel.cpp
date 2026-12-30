@@ -56,6 +56,11 @@ constexpr int kActionWidth = 160;
 // The panel's push buttons are told apart by the ids they are made with, which come back with their clicks.
 constexpr UINT_PTR kBrowseCommand = 1;
 constexpr UINT_PTR kActionCommand = 2;
+constexpr int kPresetToggleWidth = 92;
+constexpr int kPresetSaveOffset = 100;
+constexpr int kPresetSaveWidth = 124;
+constexpr int kPresetClearOffset = 232;
+constexpr int kPresetClearWidth = 84;
 constexpr int kChoiceWidth = 122;
 constexpr int kTabHeight = 30;
 constexpr int kTipWidth = 360; // a hint wraps at this rather than running on in one line
@@ -88,8 +93,8 @@ constexpr int kFrameInset = 10; // how far the rows inside a frame stand in from
 // How a number is written in its box: as a count, to two decimal places, or as a percentage of one.
 enum class Notation : std::uint8_t { Count, Decimal, Percent };
 
-// Each slider counts in steps of a unit: 1 counts whole numbers, 100 counts hundredths. A range says how
-// far a slider reaches, not what the model accepts; the command line still takes any finite value.
+// Each number box counts in steps of a unit: 1 counts whole numbers, 100 counts hundredths. A slider may
+// move several steps per tick (such as 0.1 at a time) while the box keeps two decimal places typed.
 struct FieldSpec
 {
     const wchar_t* label;
@@ -99,6 +104,7 @@ struct FieldSpec
     int steps;
     Notation notation;
     int increment;          // what one click of an arrow moves, in the same steps as the rest
+    int sliderStep;         // how many steps one slider tick stands for
     int ceiling;            // as far as the number may be typed or stepped: the slider's end, or past it where the model puts no top on it
     const wchar_t* warning; // what a glyph beside the label warns of, or nothing
 };
@@ -116,24 +122,24 @@ constexpr int kOpenUnits = 1000;
 }
 
 constexpr std::array<FieldSpec, kFieldCount> kFields{ {
-    { L"Intensity", L"0% is the original image, 100% is the full effect: a blending percentage.\r\nThe command line takes it as 0 to 1.", 0, 100, 100, Notation::Percent, 10, 100, nullptr },
+    { L"Intensity", L"0% is the original image, 100% is the full effect: a blending percentage.\r\nThe command line takes it as 0 to 1.", 0, 100, 100, Notation::Percent, 10, 1, 100, nullptr },
     { L"Local structure", L"Detail the model adds within a region.\r\nDoes nothing while auto mask is off.\r\n(You can manually set this higher than the slider limit)", 0, 1000, 100,
-      Notation::Decimal, 100, Open(100), nullptr },
-    { L"Local tone", L"How far the model moves local brightness.\r\n(You can manually set this higher than the slider limit)", 0, 1000, 100, Notation::Decimal, 100, Open(100), nullptr },
+      Notation::Decimal, 10, 10, Open(100), nullptr },
+    { L"Local tone", L"How far the model moves local brightness.\r\n(You can manually set this higher than the slider limit)", 0, 1000, 100, Notation::Decimal, 10, 10, Open(100), nullptr },
     { L"Skin structure", L"Detail on skin.\r\nDoes nothing while auto mask is off, or while skin follows local structure.\r\n(You can manually set this higher than the slider limit)", 0, 1000, 100,
-      Notation::Decimal, 100, Open(100), nullptr },
-    { L"Motion vector scale X", L"What the model multiplies the horizontal motion by. 1 passes the synthesised vectors through unchanged.", -400, 400, 100, Notation::Decimal, 10, 400, nullptr },
-    { L"Motion vector scale Y", L"What the model multiplies the vertical motion by. 1 passes the synthesised vectors through unchanged.", -400, 400, 100, Notation::Decimal, 10, 400, nullptr },
-    { L"Split position", L"Where the divider sits in the split view. Ctrl+Alt+Shift and the mouse drags it on screen.", 0, 100, 100, Notation::Decimal, 10, 100, nullptr },
+      Notation::Decimal, 10, 10, Open(100), nullptr },
+    { L"Motion vector scale X", L"What the model multiplies the horizontal motion by. 1 passes the synthesised vectors through unchanged.", -400, 400, 100, Notation::Decimal, 10, 1, 400, nullptr },
+    { L"Motion vector scale Y", L"What the model multiplies the vertical motion by. 1 passes the synthesised vectors through unchanged.", -400, 400, 100, Notation::Decimal, 10, 1, 400, nullptr },
+    { L"Split position", L"Where the divider sits in the split view.", 0, 100, 100, Notation::Decimal, 10, 1, 100, nullptr },
     { L"Depth plane", L"The desktop has no depth, so one flat value stands in for all of it. Every pixel carries the same number, so changing it does nothing you can see.", 0, 100, 100,
-      Notation::Decimal, 10, 100, nullptr },
-    { L"Reset threshold", L"How much of the picture has to go unmatched before the model's history is thrown away.", 0, 100, 100, Notation::Decimal, 10, 100, nullptr },
-    { L"Motion detail level", L"Finest level the matcher works at: 0 full resolution, 1 half, 2 quarter. Lower costs more.", 0, 7, 1, Notation::Count, 1, 7, nullptr },
-    { L"Super resolution preset", L"Render preset asked of DLSS Super Resolution; 0 leaves the choice to the driver.", 0, 15, 1, Notation::Count, 1, 15, nullptr },
+      Notation::Decimal, 10, 1, 100, nullptr },
+    { L"Reset threshold", L"How much of the picture has to go unmatched before the model's history is thrown away.", 0, 100, 100, Notation::Decimal, 10, 1, 100, nullptr },
+    { L"Motion detail level", L"Finest level the matcher works at: 0 full resolution, 1 half, 2 quarter. Lower costs more.", 0, 7, 1, Notation::Count, 1, 1, 7, nullptr },
+    { L"Super resolution preset", L"Render preset asked of DLSS Super Resolution; 0 leaves the choice to the driver.", 0, 15, 1, Notation::Count, 1, 1, 15, nullptr },
     { L"Model passes",
       L"How many times a frame the model runs, each pass on the picture the one before it made and with a history of its own. 1 is the model as it is meant to run.\r\n(You can manually set this "
       L"higher than the slider limit)",
-      1, 8, 1, Notation::Count, 1, std::numeric_limits<int>::max(), kPassesWarning },
+      1, 8, 1, Notation::Count, 1, 1, std::numeric_limits<int>::max(), kPassesWarning },
 } };
 
 struct ToggleSpec
@@ -264,7 +270,16 @@ constexpr std::array<NoteSpec, kNoteCount> kNotes{ {
     { L"An experimental tool that runs NVIDIA's DLSS 5 Neural Rendering model on the desktop, or on one window. It is not an NVIDIA product, and the model file is not included with it.", 3 },
     { L"Source code, releases and issues: <a href=\"" DSCREEN_WIDE(DSCREEN_REPOSITORY_URL) L"\">" DSCREEN_WIDE(DSCREEN_REPOSITORY) L"</a>", 2 },
     { L"Runs the checked settings through every combination of their values, all from one frame: a strength from nothing up to where its slider is now, the passes from one up to the count.", 4 },
+    { L"Press an assigned F-key to toggle it on, press it again to toggle off, or press another to switch.", 2 },
+    { L"Save current stores all settings in that slot. Unassigned F-keys are left free for other programs.", 2 },
 } };
+
+constexpr wchar_t kPresetToggleLabel[] = L"Toggle";
+constexpr wchar_t kPresetSaveLabel[] = L"Save current";
+constexpr wchar_t kPresetClearLabel[] = L"Clear";
+constexpr wchar_t kPresetToggleHint[] = L"Apply this slot's saved settings and enable the model, or turn the model off when this slot is already active.";
+constexpr wchar_t kPresetSaveHint[] = L"Save every setting across the panel's tabs into this F-key slot and write the preset file.";
+constexpr wchar_t kPresetClearHint[] = L"Delete this slot's saved preset and release its global F-key for other programs.";
 
 struct FolderSpec
 {
@@ -311,8 +326,6 @@ struct SweepRowSpec
 };
 
 constexpr int kValuesWidth = 56;
-constexpr int kDefaultValues = 3;
-constexpr wchar_t kDefaultValuesText[] = L"3";
 
 constexpr std::array<SweepRowSpec, kSweepCount> kSweeps{ {
     { L"Intensity", L"From 0% up to the intensity set now, in this many values.", true },
@@ -328,7 +341,7 @@ constexpr std::array<SweepRowSpec, kSweepCount> kSweeps{ {
 
 // A frame is a group box around the rows it names. A break ends a column early, so a page can say which
 // rows stand on the right rather than leaving that to how many happen to fit on the left. A note is text.
-enum class Kind : std::uint8_t { Field, Toggle, Group, Pick, List, Frame, Break, Note, Folder, Action, Sweep, Progress, Heading };
+enum class Kind : std::uint8_t { Field, Toggle, Group, Pick, List, Preset, Frame, Break, Note, Folder, Action, Sweep, Progress, Heading };
 
 // A heading stands over the right-hand column of the rows under it, which is where the count boxes are.
 constexpr std::array<const wchar_t*, kHeadingCount> kHeadings{ L"Values" };
@@ -358,6 +371,10 @@ struct RowSpec
 [[nodiscard]] constexpr RowSpec Of(List l) noexcept
 {
     return RowSpec{ Kind::List, static_cast<std::size_t>(l) };
+}
+[[nodiscard]] constexpr RowSpec OfPreset(std::size_t s) noexcept
+{
+    return RowSpec{ Kind::Preset, s };
 }
 [[nodiscard]] constexpr RowSpec Of(Frame f) noexcept
 {
@@ -440,6 +457,10 @@ constexpr std::array<PageSpec, static_cast<std::size_t>(Page::Count)> kPages{ {
       { Of(Group::Format), Of(Group::Sr), Of(Field::SrPreset), Of(Group::Motion), Of(Field::MvLevel), Of(Field::MvScaleX), Of(Field::MvScaleY), Of(Field::ResetThreshold), kNextColumn,
         Of(List::Adapter), Of(Toggle::RedirectionBitmap), Of(Toggle::DebugLayer), Of(Toggle::Indicator), Of(Toggle::CubinCache) } },
     { L"Capture", 7, { Of(Folder::Captures), Of(Toggle::AllParameters), Of(Toggle::CaptureCursor), Of(Action::Screenshot), Of(Action::Record), kNextColumn, Of(Frame::Comparison) } },
+    { L"Presets",
+      15,
+      { Of(Note::PresetsKeys), OfPreset(0), OfPreset(1), OfPreset(2), OfPreset(3), OfPreset(4), OfPreset(5), kNextColumn, Of(Note::PresetsSaving), OfPreset(6), OfPreset(7), OfPreset(8), OfPreset(9),
+        OfPreset(10), OfPreset(11) } },
     { L"About", 3, { Of(Note::Title), Of(Note::Purpose), Of(Note::Repository) } },
     { L"Inert", 6, { Of(Field::DepthValue), Of(Toggle::DepthInverted), Of(Toggle::UiCorrection), kNextColumn, Of(Group::NvofGrid), Of(Group::NvofPerf) } },
 } };
@@ -495,6 +516,7 @@ static_assert(RowsOfKind(Kind::Toggle) == kToggleCount);
 static_assert(RowsOfKind(Kind::Group) == kGroupCount);
 static_assert(RowsOfKind(Kind::Pick) == kPickCount);
 static_assert(RowsOfKind(Kind::List) == kListCount);
+static_assert(RowsOfKind(Kind::Preset) == kPresetCount);
 static_assert(RowsOfKind(Kind::Frame) == kFrameCount);
 static_assert(RowsOfKind(Kind::Note) == kNoteCount);
 static_assert(RowsOfKind(Kind::Folder) == kFolderCount);
@@ -893,7 +915,7 @@ std::optional<interior::DirectoryPath> PickedFolder(HWND owner, const wchar_t* c
     };
 
     static constexpr auto PathOf = [] [[nodiscard]] (const Com<IShellItem>& item) noexcept -> std::optional<interior::DirectoryPath> {
-        static constexpr auto ParsedThenFreed = [] [[nodiscard]] (wchar_t * name) noexcept -> std::optional<interior::DirectoryPath> {
+        static constexpr auto ParsedThenFreed = [] [[nodiscard]] (wchar_t* name) noexcept -> std::optional<interior::DirectoryPath> {
             const std::optional<interior::DirectoryPath> path = infra::AsOptional(interior::DirectoryPath::Parse(name));
             ::CoTaskMemFree(name);
             return path;
@@ -922,16 +944,25 @@ std::optional<interior::DirectoryPath> PickedFolder(HWND owner, const wchar_t* c
     return std::clamp(static_cast<int>(std::lround(Fraction(value, spec) * static_cast<float>(spec.steps))), spec.minimum, spec.ceiling);
 }
 
+[[nodiscard]] int SliderTicks(int steps, const FieldSpec& spec) noexcept
+{
+    if (spec.sliderStep == 1)
+        return steps;
+    return static_cast<int>(std::lround(static_cast<double>(steps) / static_cast<double>(spec.sliderStep)));
+}
+
 [[nodiscard]] int Settled(const ControlPanel& panel, std::size_t field) noexcept
 {
     // The value the slider and the box were last agreed on, kept beside the box. Whichever of the two now
     // differs from it is the one the operator moved, and the arrows move the box.
     static constexpr auto CommittedIn = [] [[nodiscard]] (HWND box) noexcept -> int { return static_cast<int>(::GetWindowLongPtrW(box, GWLP_USERDATA)); };
+    static constexpr auto SliderMoved = [] [[nodiscard]] (int slider, int committed, const FieldSpec& spec) noexcept -> bool { return slider != SliderTicks(committed, spec); };
+    const FieldSpec& spec = kFields[field];
     const int committed = CommittedIn(panel.boxes[field]);
     const int slider = SliderPosition(panel.sliders[field]);
-    if (slider != committed)
-        return slider;
-    return TypedSteps(panel.boxes[field], kFields[field]).value_or(committed);
+    if (SliderMoved(slider, committed, spec))
+        return std::clamp(slider * spec.sliderStep, spec.minimum, spec.ceiling);
+    return TypedSteps(panel.boxes[field], spec).value_or(committed);
 }
 
 // The panel is written to on every frame, and writing a control text it already holds still invalidates it
@@ -982,20 +1013,21 @@ void Commit(const ControlPanel& panel, std::size_t field, int steps) noexcept
 
     // A number carried past the slider's end takes the slider with it, so all three controls keep agreeing and
     // the one that moved is still the one that stands out.
-    static constexpr auto StretchSlider = [](HWND slider, int steps) noexcept -> void {
-        if (steps > static_cast<int>(::SendMessageW(slider, TBM_GETRANGEMAX, 0, 0)))
-            (void)::SendMessageW(slider, TBM_SETRANGEMAX, TRUE, steps);
+    static constexpr auto StretchSlider = [](HWND slider, int ticks) noexcept -> void {
+        if (ticks > static_cast<int>(::SendMessageW(slider, TBM_GETRANGEMAX, 0, 0)))
+            (void)::SendMessageW(slider, TBM_SETRANGEMAX, TRUE, ticks);
     };
 
     // A slider redraws its thumb inside TBM_SETPOS rather than at the next paint, so a slider already at the
     // position asked for is left where it is.
-    static constexpr auto MoveSlider = [](HWND slider, int steps) noexcept -> void {
-        if (SliderPosition(slider) == steps)
+    static constexpr auto MoveSlider = [](HWND slider, int ticks) noexcept -> void {
+        if (SliderPosition(slider) == ticks)
             return;
-        (void)::SendMessageW(slider, TBM_SETPOS, TRUE, steps);
+        (void)::SendMessageW(slider, TBM_SETPOS, TRUE, ticks);
     };
-    StretchSlider(panel.sliders[field], steps);
-    MoveSlider(panel.sliders[field], steps);
+    const int ticks = SliderTicks(steps, kFields[field]);
+    StretchSlider(panel.sliders[field], ticks);
+    MoveSlider(panel.sliders[field], ticks);
     KeepCommitted(panel.boxes[field], steps);
     ShowInBox(panel.boxes[field], steps, kFields[field]);
 }
@@ -1079,7 +1111,7 @@ static_assert(kCompareChoices.size() == kGroups[static_cast<std::size_t>(Group::
     return std::clamp(static_cast<int>(std::lround(value * static_cast<float>(spec.steps))), spec.minimum, spec.ceiling);
 }
 
-[[nodiscard]] std::array<float, kFieldCount> StartingValues(const interior::Options& o, const interior::LiveSettings& live) noexcept
+[[nodiscard]] std::array<float, kFieldCount> StartingValues(const interior::Options& o, const interior::LiveSettings& live, float split) noexcept
 {
     return { live.tuning.intensity.Get(),
              live.tuning.localStructure.Get(),
@@ -1087,7 +1119,7 @@ static_assert(kCompareChoices.size() == kGroups[static_cast<std::size_t>(Group::
              live.tuning.skinStructure.Get(),
              live.mvScaleX.Get(),
              live.mvScaleY.Get(),
-             kDefaultSplit,
+             split,
              live.depth.Get(),
              live.resetThreshold.Get(),
              static_cast<float>(o.motionFinestLevel.Get()),
@@ -1095,7 +1127,7 @@ static_assert(kCompareChoices.size() == kGroups[static_cast<std::size_t>(Group::
              static_cast<float>(live.passes.Get()) };
 }
 
-[[nodiscard]] std::array<bool, kToggleCount> StartingToggles(const interior::Options& o, const interior::LiveSettings& live) noexcept
+[[nodiscard]] std::array<bool, kToggleCount> StartingToggles(const interior::Options& o, const interior::LiveSettings& live, bool allParameters, bool captureCursor) noexcept
 {
     return { live.neuralRendering,
              live.tuning.autoMask,
@@ -1109,7 +1141,8 @@ static_assert(kCompareChoices.size() == kGroups[static_cast<std::size_t>(Group::
              o.debugLayer,
              o.indicator,
              o.cubinCache,
-             false };
+             allParameters,
+             captureCursor };
 }
 
 // --- building the controls -----------------------------------------------------------------------------
@@ -1118,8 +1151,9 @@ static_assert(kCompareChoices.size() == kGroups[static_cast<std::size_t>(Group::
 // the three ways of nudging a number all agree with one another.
 [[nodiscard]] HWND Stepped(HWND slider, const FieldSpec& spec) noexcept
 {
-    (void)::SendMessageW(slider, TBM_SETLINESIZE, 0, spec.increment);
-    (void)::SendMessageW(slider, TBM_SETPAGESIZE, 0, 5 * spec.increment);
+    const int lineTicks = std::max(1, spec.increment / spec.sliderStep);
+    (void)::SendMessageW(slider, TBM_SETLINESIZE, 0, lineTicks);
+    (void)::SendMessageW(slider, TBM_SETPAGESIZE, 0, 5 * lineTicks);
     return slider;
 }
 
@@ -1156,6 +1190,10 @@ struct Built
     HWND comparisonLabel;
     std::array<HWND, kProgressCount> progress;
     std::array<HWND, kHeadingCount> headings;
+    std::array<HWND, kPresetCount> presetLabels;
+    std::array<HWND, kPresetCount> presetToggles;
+    std::array<HWND, kPresetCount> presetSaves;
+    std::array<HWND, kPresetCount> presetClears;
 };
 
 [[nodiscard]] LRESULT CALLBACK HighlightProc(HWND window, UINT message, WPARAM w, LPARAM l) noexcept;
@@ -1392,6 +1430,10 @@ void ShowOnly(const ControlPanel& panel, Page chosen) noexcept
                 return { panel.pickLabels[t], panel.crosshairs[t], panel.pickNames[t], panel.pickResets[t] };
             };
 
+            static constexpr auto ControlsOfPreset = [] [[nodiscard]] (const ControlPanel& panel, std::size_t s) noexcept -> std::array<HWND, 4> {
+                return { panel.presetLabels[s], panel.presetToggles[s], panel.presetSaves[s], panel.presetClears[s] };
+            };
+
             static constexpr auto ShowList = [](const ControlPanel& panel, std::size_t list, int how) noexcept -> void {
                 (void)::ShowWindow(panel.listLabels[list], how);
                 ShowAll(ChoicesOfList(panel, static_cast<List>(list)), how);
@@ -1405,28 +1447,25 @@ void ShowOnly(const ControlPanel& panel, Page chosen) noexcept
             };
 
             static constexpr auto ShowOne = [](HWND control, int how) noexcept -> void { (void)::ShowWindow(control, how); };
-            if (row.kind == Kind::Field)
-                ShowAll(ControlsOfField(panel, row.index), how);
-            else if (row.kind == Kind::Toggle)
-                ShowAll(ControlsOfToggle(panel, row.index), how);
-            else if (row.kind == Kind::Group)
-                ShowGroup(panel, row.index, how);
-            else if (row.kind == Kind::Pick)
-                ShowAll(ControlsOfPick(panel, row.index), how);
-            else if (row.kind == Kind::List)
-                ShowList(panel, row.index, how);
-            else if (row.kind == Kind::Note)
-                ShowOne(panel.notes[row.index], how);
-            else if (row.kind == Kind::Folder)
-                ShowAll(ControlsOfFolder(panel, row.index), how);
-            else if (row.kind == Kind::Action)
-                ShowAll(ControlsOfAction(panel, row.index), how);
-            else if (row.kind == Kind::Sweep)
-                ShowAll(ControlsOfSweep(panel, row.index), how);
-            else if (row.kind == Kind::Progress)
-                ShowOne(panel.progress[row.index], how);
-            else if (row.kind == Kind::Heading)
-                ShowOne(panel.headings[row.index], how);
+
+            using RowShower = void (*)(const ControlPanel&, std::size_t, int) noexcept;
+            static constexpr std::array<RowShower, 14> kShowers{
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowAll(ControlsOfField(p, i), h); },
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowAll(ControlsOfToggle(p, i), h); },
+                ShowGroup,
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowAll(ControlsOfPick(p, i), h); },
+                ShowList,
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowAll(ControlsOfPreset(p, i), h); },
+                [](const ControlPanel&, std::size_t, int) noexcept {},
+                [](const ControlPanel&, std::size_t, int) noexcept {},
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowOne(p.notes[i], h); },
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowAll(ControlsOfFolder(p, i), h); },
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowAll(ControlsOfAction(p, i), h); },
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowAll(ControlsOfSweep(p, i), h); },
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowOne(p.progress[i], h); },
+                [](const ControlPanel& p, std::size_t i, int h) noexcept { ShowOne(p.headings[i], h); },
+            };
+            kShowers[static_cast<std::size_t>(row.kind)](panel, row.index, how);
         };
 
         // A frame is shown with the rows inside it; a break has nothing to show.
@@ -1665,6 +1704,68 @@ constexpr wchar_t kNoOpticalFlow[] = L"Where the model's motion comes from: matc
 constexpr wchar_t kNoOpticalFlowEngine[] = L"Not offered: this build has no NVIDIA Optical Flow backend, so this changes nothing.";
 // The Motion group lists its choices in the order of the MotionBackend enumeration, which is how the panel reads them back.
 constexpr std::size_t kOpticalFlowChoice = static_cast<std::size_t>(interior::MotionBackend::NvOpticalFlow);
+
+[[nodiscard]] interior::CursorMode CursorFrom(std::size_t index) noexcept
+{
+    constexpr std::array<interior::CursorMode, 3> modes{ interior::CursorMode::Auto, interior::CursorMode::On, interior::CursorMode::Off };
+    return modes[std::min(index, modes.size() - 1)];
+}
+
+[[nodiscard]] interior::LogLevel LogLevelFrom(std::size_t index) noexcept
+{
+    constexpr std::array<interior::LogLevel, 4> levels{ interior::LogLevel::Debug, interior::LogLevel::Info, interior::LogLevel::Warn, interior::LogLevel::Error };
+    return levels[std::min(index, levels.size() - 1)];
+}
+
+[[nodiscard]] bool Taken(HWND button) noexcept
+{
+    const bool clicked = ::GetWindowLongPtrW(button, GWLP_USERDATA) != 0;
+    if (clicked)
+        (void)::SetWindowLongPtrW(button, GWLP_USERDATA, 0);
+    return clicked;
+}
+
+[[nodiscard]] interior::DirectoryPath FolderOf(const ControlPanel& panel) noexcept
+{
+    const std::array<wchar_t, kPathCapacity + 1> text = PathTextOf(panel.folderBoxes[static_cast<std::size_t>(Folder::Captures)]);
+    return interior::DirectoryPath::Parse(text.data()).value_or(interior::DirectoryPath{});
+}
+
+// A comparison row's count box holds a whole number, read as typed; a row without one has a count of its own.
+[[nodiscard]] interior::SweepSpec SweepAxesOf(const ControlPanel& panel) noexcept
+{
+    static constexpr auto ValuesIn = [] [[nodiscard]] (HWND box) noexcept -> std::uint32_t {
+        if (box == nullptr)
+            return 1;
+        const std::array<wchar_t, kTextCapacity> text = TextOf(box);
+        return static_cast<std::uint32_t>(std::wcstoul(text.data(), nullptr, 10));
+    };
+
+    static constexpr auto AxisOf = [] [[nodiscard]] (const ControlPanel& panel, std::size_t s) noexcept -> interior::SweepAxis {
+        return interior::SweepAxis{ IsChecked(panel.sweepChecks[s]), ValuesIn(panel.sweepBoxes[s]) };
+    };
+    return infra::Generated<interior::SweepAxis, kSweepCount>([&panel](std::size_t s) { return AxisOf(panel, s); });
+}
+
+[[nodiscard]] std::uint32_t ClampedSweepValues(std::uint32_t raw) noexcept
+{
+    return std::clamp(raw, interior::kMinSweepValues, interior::kMaxSweepValues);
+}
+
+[[nodiscard]] std::array<wchar_t, 17> SweepValuesText(std::uint32_t raw) noexcept
+{
+    const infra::BoundedString<char, 16> ascii = infra::Formatted<16>("{}", ClampedSweepValues(raw));
+    return infra::WidenedChars<17>(ascii.Get());
+}
+
+void ChooseOnly(std::span<const HWND> group, std::size_t index) noexcept
+{
+    static constexpr auto SetCheckedOnly = [](HWND check, bool checked) noexcept -> void {
+        if (IsChecked(check) != checked)
+            SetChecked(check, checked);
+    };
+    std::ranges::for_each(std::views::iota(std::size_t{ 0 }, group.size()), [group, index](std::size_t i) { SetCheckedOnly(group[i], i == index); });
+}
 
 } // namespace
 
@@ -1929,13 +2030,29 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
                     static constexpr auto SliderInset = [] [[nodiscard]] (const FieldSpec& spec) noexcept -> int { return spec.warning == nullptr ? 0 : kWarningWidth; };
 
                     static constexpr auto CreateSlider = [] [[nodiscard]] (HWND parent, const Metrics& m, const FieldSpec& spec, const Placement& at, int steps) noexcept -> HWND {
+                        static constexpr auto PositionedSlider = [] [[nodiscard]] (HWND slider, const FieldSpec& spec, int steps) noexcept -> HWND {
+                            const int ticks = SliderTicks(steps, spec);
+                            (void)::SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(SliderTicks(spec.minimum, spec), std::max(SliderTicks(spec.maximum, spec), ticks)));
+                            (void)::SendMessageW(slider, TBM_SETPOS, TRUE, ticks);
+                            return Stepped(slider, spec);
+                        };
                         const HWND slider = CreateChild(parent, TRACKBAR_CLASSW, nullptr, TBS_HORZ | TBS_NOTICKS, 0,
                                                         Bounds(m, at.left + SliderInset(spec), at.control, kSliderWidth - SliderInset(spec), m.ControlHeight()));
                         if (slider == nullptr)
                             return nullptr;
-                        (void)::SendMessageW(slider, TBM_SETRANGE, TRUE, MAKELPARAM(spec.minimum, spec.maximum));
-                        (void)::SendMessageW(slider, TBM_SETPOS, TRUE, steps);
-                        return Stepped(slider, spec);
+                        return PositionedSlider(slider, spec, steps);
+                    };
+
+                    static constexpr auto CreateFieldBox = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t f, int steps) noexcept -> HWND {
+                        static constexpr auto InitialisedBox = [] [[nodiscard]] (HWND box, const FieldSpec& spec, int steps) noexcept -> HWND {
+                            (void)::SetWindowLongPtrW(box, GWLP_USERDATA, static_cast<LONG_PTR>(steps));
+                            WriteBox(box, steps, spec);
+                            return box;
+                        };
+                        const Placement at = PlaceOfRow(Kind::Field, f, m);
+                        const HWND box =
+                            CreateChild(parent, WC_EDITW, L"", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, Bounds(m, at.left + kBoxOffset, at.control, kBoxWidth, m.ControlHeight()));
+                        return box == nullptr ? nullptr : InitialisedBox(box, kFields[f], steps);
                     };
 
                     // A plain number box: the up-down takes the edit control as its buddy, which puts it at the box's right-hand
@@ -1967,10 +2084,7 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
                         return CreateLabel(parent, m, kFields[f].label, at.left, at.top, at.width);
                     });
                     built.sliders = infra::Generated<HWND, kFieldCount>([&](std::size_t f) { return CreateSlider(parent, m, kFields[f], PlaceOfRow(Kind::Field, f, m), steps(f)); });
-                    built.boxes = infra::Generated<HWND, kFieldCount>([&](std::size_t f) {
-                        const Placement at = PlaceOfRow(Kind::Field, f, m);
-                        return CreateChild(parent, WC_EDITW, L"", ES_LEFT | ES_AUTOHSCROLL | WS_TABSTOP, WS_EX_CLIENTEDGE, Bounds(m, at.left + kBoxOffset, at.control, kBoxWidth, m.ControlHeight()));
-                    });
+                    built.boxes = infra::Generated<HWND, kFieldCount>([&](std::size_t f) { return CreateFieldBox(parent, m, f, steps(f)); });
                     built.spins = infra::Generated<HWND, kFieldCount>([&](std::size_t f) { return CreateSpin(parent, built.boxes[f], f, kFields[f], steps(f)); });
                     // A number that wants a word of caution wears a glyph in front of its slider; the hint says what for.
                     static constexpr auto CreateWarning = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t f) noexcept -> HWND {
@@ -2220,29 +2334,33 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
 
                 // A comparison capture's rows: a switch for each setting and, for one that takes a count, a box of whole
                 // numbers with arrows that write it.
-                static constexpr auto BuildSweeps = [] [[nodiscard]] (HWND parent, const Metrics& m, Built built) noexcept -> Built {
-                    static constexpr auto CreateSweepCheck = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t s) noexcept -> HWND {
+                static constexpr auto BuildSweeps = [] [[nodiscard]] (HWND parent, const Metrics& m, const interior::SweepSpec& sweeps, Built built) noexcept -> Built {
+                    static constexpr auto CreateSweepCheck = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t s, bool on) noexcept -> HWND {
                         const Placement at = PlaceOfRow(Kind::Sweep, s, m);
                         const int width = kSweeps[s].counted ? at.width - kValuesWidth - kMargin : at.width;
-                        return CreateButton(parent, m, kSweeps[s].label, BS_AUTOCHECKBOX, at.left, at.control, width);
+                        const HWND check = CreateButton(parent, m, kSweeps[s].label, BS_AUTOCHECKBOX, at.left, at.control, width);
+                        if (check != nullptr)
+                            SetChecked(check, on);
+                        return check;
                     };
 
-                    static constexpr auto CreateValuesBox = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t s) noexcept -> HWND {
+                    static constexpr auto CreateValuesBox = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t s, std::uint32_t rawValues) noexcept -> HWND {
                         if (!kSweeps[s].counted)
                             return nullptr;
                         const Placement at = PlaceOfRow(Kind::Sweep, s, m);
-                        return CreateChild(parent, WC_EDITW, kDefaultValuesText, ES_RIGHT | ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE,
+                        const std::array<wchar_t, 17> wide = SweepValuesText(rawValues);
+                        return CreateChild(parent, WC_EDITW, wide.data(), ES_RIGHT | ES_NUMBER | WS_TABSTOP, WS_EX_CLIENTEDGE,
                                            Bounds(m, at.left + at.width - kValuesWidth, at.control, kValuesWidth, m.ControlHeight()));
                     };
 
                     // Told to write its box, since a count is a whole number, and kept apart from the fields' arrows by an index
                     // past theirs.
-                    static constexpr auto CreateValuesSpin = [] [[nodiscard]] (HWND parent, HWND box, std::size_t s) noexcept -> HWND {
-                        static constexpr auto ArrangedSpin = [] [[nodiscard]] (HWND spin, HWND box, std::size_t s) noexcept -> HWND {
+                    static constexpr auto CreateValuesSpin = [] [[nodiscard]] (HWND parent, HWND box, std::size_t s, std::uint32_t rawValues) noexcept -> HWND {
+                        static constexpr auto ArrangedSpin = [] [[nodiscard]] (HWND spin, HWND box, std::size_t s, std::uint32_t rawValues) noexcept -> HWND {
                             (void)::SetWindowLongPtrW(spin, GWLP_USERDATA, static_cast<LONG_PTR>(kFieldCount + s));
                             (void)::SendMessageW(spin, UDM_SETBUDDY, reinterpret_cast<WPARAM>(box), 0);
                             (void)::SendMessageW(spin, UDM_SETRANGE32, static_cast<WPARAM>(interior::kMinSweepValues), static_cast<LPARAM>(interior::kMaxSweepValues));
-                            (void)::SendMessageW(spin, UDM_SETPOS32, 0, static_cast<LPARAM>(kDefaultValues));
+                            (void)::SendMessageW(spin, UDM_SETPOS32, 0, static_cast<LPARAM>(ClampedSweepValues(rawValues)));
                             return spin;
                         };
                         if (box == nullptr)
@@ -2251,11 +2369,11 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
                                                             0, 0, 0, parent, nullptr, ::GetModuleHandleW(nullptr), nullptr);
                         if (spin == nullptr)
                             return nullptr;
-                        return ArrangedSpin(spin, box, s);
+                        return ArrangedSpin(spin, box, s, rawValues);
                     };
-                    built.sweepChecks = infra::Generated<HWND, kSweepCount>([&](std::size_t s) { return CreateSweepCheck(parent, m, s); });
-                    built.sweepBoxes = infra::Generated<HWND, kSweepCount>([&](std::size_t s) { return CreateValuesBox(parent, m, s); });
-                    built.sweepSpins = infra::Generated<HWND, kSweepCount>([&](std::size_t s) { return CreateValuesSpin(parent, built.sweepBoxes[s], s); });
+                    built.sweepChecks = infra::Generated<HWND, kSweepCount>([&](std::size_t s) { return CreateSweepCheck(parent, m, s, sweeps[s].on); });
+                    built.sweepBoxes = infra::Generated<HWND, kSweepCount>([&](std::size_t s) { return CreateValuesBox(parent, m, s, sweeps[s].values); });
+                    built.sweepSpins = infra::Generated<HWND, kSweepCount>([&](std::size_t s) { return CreateValuesSpin(parent, built.sweepBoxes[s], s, sweeps[s].values); });
                     return built;
                 };
 
@@ -2275,10 +2393,38 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
                     built.headings = infra::Generated<HWND, kHeadingCount>([&](std::size_t h) { return CreateHeading(parent, m, h); });
                     return built;
                 };
-                const Built numbers = BuildToggles(parent, m, StartingToggles(o, live), findings, BuildFields(parent, m, StartingValues(o, live), Built{}));
+
+                static constexpr auto BuildPresets = [] [[nodiscard]] (HWND parent, const Metrics& m, Built built) noexcept -> Built {
+                    static constexpr auto Disabled = [] [[nodiscard]] (HWND button) noexcept -> HWND {
+                        if (button != nullptr)
+                            (void)::EnableWindow(button, FALSE);
+                        return button;
+                    };
+
+                    static constexpr auto CreatePresetLabel = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t s) noexcept -> HWND {
+                        const infra::BoundedString<char, 16> ascii = infra::Formatted<16>("F{}: Empty", s + 1);
+                        const std::array<wchar_t, 17> wide = infra::WidenedChars<17>(ascii.Get());
+                        const Placement at = PlaceOfRow(Kind::Preset, s, m);
+                        return CreateChild(parent, WC_STATICW, wide.data(), SS_LEFTNOWORDWRAP | SS_ENDELLIPSIS, 0, Bounds(m, at.left, at.top, at.width, m.LabelHeight()));
+                    };
+
+                    static constexpr auto CreatePresetButton = [] [[nodiscard]] (HWND parent, const Metrics& m, std::size_t s, const wchar_t* text, int offset, int width) noexcept -> HWND {
+                        const Placement at = PlaceOfRow(Kind::Preset, s, m);
+                        return CreateCommanded(parent, text, Bounds(m, at.left + offset, at.control, width, m.ControlHeight()), kActionCommand);
+                    };
+                    // WAIVER(R2): fills the four preset arrays of this builder copy once, matching the rest of BuildAll.
+                    built.presetLabels = infra::Generated<HWND, kPresetCount>([&](std::size_t s) { return CreatePresetLabel(parent, m, s); });
+                    built.presetToggles = infra::Generated<HWND, kPresetCount>([&](std::size_t s) { return Disabled(CreatePresetButton(parent, m, s, kPresetToggleLabel, 0, kPresetToggleWidth)); });
+                    built.presetSaves = infra::Generated<HWND, kPresetCount>([&](std::size_t s) { return CreatePresetButton(parent, m, s, kPresetSaveLabel, kPresetSaveOffset, kPresetSaveWidth); });
+                    built.presetClears =
+                        infra::Generated<HWND, kPresetCount>([&](std::size_t s) { return Disabled(CreatePresetButton(parent, m, s, kPresetClearLabel, kPresetClearOffset, kPresetClearWidth)); });
+                    return built;
+                };
+                const Built numbers = BuildToggles(parent, m, StartingToggles(o, live, findings.captureAllParameters, findings.captureCursor), findings,
+                                                   BuildFields(parent, m, StartingValues(o, live, findings.split.Get()), Built{}));
                 const Built rows = BuildLists(parent, m, BuildPicks(parent, m, findings, BuildGroups(parent, m, StartingChoices(o, display), findings, numbers)));
                 const Built pages = BuildActions(parent, m, BuildFolders(parent, m, findings, BuildNotes(parent, m, rows)));
-                return BuildFrames(parent, m, BuildProgress(parent, m, BuildSweeps(parent, m, pages)));
+                return BuildFrames(parent, m, BuildPresets(parent, m, BuildProgress(parent, m, BuildSweeps(parent, m, findings.sweeps, pages))));
             };
 
             static constexpr auto CreateTabs = [] [[nodiscard]] (HWND parent, const Metrics& m) noexcept -> HWND {
@@ -2351,6 +2497,10 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
                                  built.comparisonLabel,
                                  built.progress,
                                  built.headings,
+                                 built.presetLabels,
+                                 built.presetToggles,
+                                 built.presetSaves,
+                                 built.presetClears,
                                  o.displayAffinity,
                                  o.clickThrough,
                                  findings.superResolution,
@@ -2373,10 +2523,10 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
 
                     static constexpr auto EveryRowPresent = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> bool {
                         // Every span here points into the panel itself, which outlives the answer.
-                        static constexpr auto GroupsOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> std::array<std::span<const HWND>, 20> {
-                            return { panel.labels,      panel.sliders,        panel.boxes,     panel.spins,       panel.resets,   panel.toggles, panel.groupLabels,
-                                     panel.pickLabels,  panel.crosshairs,     panel.pickNames, panel.pickResets,  panel.frames,   panel.notes,   panel.folderLabels,
-                                     panel.folderBoxes, panel.folderBrowsers, panel.actions,   panel.sweepChecks, panel.progress, panel.headings };
+                        static constexpr auto GroupsOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> std::array<std::span<const HWND>, 24> {
+                            return { panel.labels,     panel.sliders,     panel.boxes,      panel.spins,    panel.resets,       panel.toggles,       panel.groupLabels, panel.pickLabels,
+                                     panel.crosshairs, panel.pickNames,   panel.pickResets, panel.frames,   panel.notes,        panel.folderLabels,  panel.folderBoxes, panel.folderBrowsers,
+                                     panel.actions,    panel.sweepChecks, panel.progress,   panel.headings, panel.presetLabels, panel.presetToggles, panel.presetSaves, panel.presetClears };
                         };
                         return std::ranges::all_of(GroupsOf(panel), AllPresent) && IsPresent(panel.tabs) && IsPresent(panel.recordingLabel) && IsPresent(panel.comparisonLabel);
                     };
@@ -2460,28 +2610,42 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
                         std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kSweepCount), [&panel, parent](std::size_t s) { HintCount(panel, parent, s); });
                     };
 
-                    // A greyed control that says nothing is just a control that does not work, so the reason replaces the hint.
-                    static constexpr auto HintMissingSuperResolution = [](const ControlPanel& panel, HWND parent) noexcept -> void {
-                        if (panel.superResolution)
-                            return;
-                        AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::Sr)], kNoSuperResolution);
-                        AddHint(panel.tooltip, parent, panel.groupWarnings[static_cast<std::size_t>(Group::Sr)], kNoSuperResolution);
-                        AddHint(panel.tooltip, parent, panel.labels[static_cast<std::size_t>(Field::SrPreset)], kNoSuperResolution);
+                    static constexpr auto HintPresets = [](const ControlPanel& panel, HWND parent) noexcept -> void {
+                        std::ranges::for_each(panel.presetToggles, [&panel, parent](HWND button) { AddHint(panel.tooltip, parent, button, kPresetToggleHint); });
+                        std::ranges::for_each(panel.presetSaves, [&panel, parent](HWND button) { AddHint(panel.tooltip, parent, button, kPresetSaveHint); });
+                        std::ranges::for_each(panel.presetClears, [&panel, parent](HWND button) { AddHint(panel.tooltip, parent, button, kPresetClearHint); });
                     };
-                    static constexpr auto HintMissingOpticalFlow = [](const ControlPanel& panel, HWND parent) noexcept -> void {
-                        if (panel.opticalFlow)
-                            return;
-                        AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::Motion)], kNoOpticalFlow);
-                        AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::NvofGrid)], kNoOpticalFlowEngine);
-                        AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::NvofPerf)], kNoOpticalFlowEngine);
+
+                    // A greyed control that says nothing is just a control that does not work, so the reason replaces the hint.
+                    static constexpr auto HintMissing = [](const ControlPanel& panel, HWND parent) noexcept -> void {
+                        static constexpr auto HintMissingSuperResolution = [](const ControlPanel& panel, HWND parent) noexcept -> void {
+                            if (panel.superResolution)
+                                return;
+                            AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::Sr)], kNoSuperResolution);
+                            AddHint(panel.tooltip, parent, panel.groupWarnings[static_cast<std::size_t>(Group::Sr)], kNoSuperResolution);
+                            AddHint(panel.tooltip, parent, panel.labels[static_cast<std::size_t>(Field::SrPreset)], kNoSuperResolution);
+                        };
+                        static constexpr auto HintMissingOpticalFlow = [](const ControlPanel& panel, HWND parent) noexcept -> void {
+                            if (panel.opticalFlow)
+                                return;
+                            AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::Motion)], kNoOpticalFlow);
+                            AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::NvofGrid)], kNoOpticalFlowEngine);
+                            AddHint(panel.tooltip, parent, panel.groupLabels[static_cast<std::size_t>(Group::NvofPerf)], kNoOpticalFlowEngine);
+                        };
+                        HintMissingSuperResolution(panel, parent);
+                        HintMissingOpticalFlow(panel, parent);
+                    };
+
+                    static constexpr auto HintAll = [](const ControlPanel& panel, HWND parent) noexcept -> void {
+                        HintNumbers(panel, parent);
+                        HintChoices(panel, parent);
+                        HintResets(panel, parent);
                     };
                     HWND parent = panel.window.get();
-                    HintNumbers(panel, parent);
-                    HintChoices(panel, parent);
-                    HintResets(panel, parent);
+                    HintAll(panel, parent);
                     HintSweeps(panel, parent);
-                    HintMissingSuperResolution(panel, parent);
-                    HintMissingOpticalFlow(panel, parent);
+                    HintPresets(panel, parent);
+                    HintMissing(panel, parent);
                 };
 
                 static constexpr auto IconiseResets = [](const ControlPanel& panel) noexcept -> void {
@@ -2538,15 +2702,6 @@ Result<ControlPanel, Error> CreateControlPanel(const interior::Options& options,
 PanelReading ReadControlPanel(const ControlPanel& panel, const interior::LiveSettings& current) noexcept
 {
     static constexpr auto SurfaceOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::SurfaceSettings {
-        static constexpr auto CursorFrom = [] [[nodiscard]] (std::size_t index) noexcept -> interior::CursorMode {
-            constexpr std::array<interior::CursorMode, 3> modes{ interior::CursorMode::Auto, interior::CursorMode::On, interior::CursorMode::Off };
-            return modes[std::min(index, modes.size() - 1)];
-        };
-
-        static constexpr auto LogLevelFrom = [] [[nodiscard]] (std::size_t index) noexcept -> interior::LogLevel {
-            constexpr std::array<interior::LogLevel, 4> levels{ interior::LogLevel::Debug, interior::LogLevel::Info, interior::LogLevel::Warn, interior::LogLevel::Error };
-            return levels[std::min(index, levels.size() - 1)];
-        };
         return interior::SurfaceSettings{ CursorFrom(ChosenIn(panel, Group::Cursor, 0)), IsOn(panel, Toggle::CaptureBorder), panel.displayAffinity, panel.clickThrough,
                                           LogLevelFrom(ChosenIn(panel, Group::LogLevel, 1)) };
     };
@@ -2562,7 +2717,7 @@ PanelReading ReadControlPanel(const ControlPanel& panel, const interior::LiveSet
                     static constexpr auto MarkerOf = [] [[nodiscard]] (const ControlPanel& panel, const RowSpec& row) noexcept -> HWND {
                         // Each kind is indexed only by a row of its own kind, so the index is always in range for the array it picks.
                         static constexpr auto MarkerOfRow = [] [[nodiscard]] (const ControlPanel& panel, const RowSpec& row) noexcept -> HWND {
-                            const std::array<std::span<const HWND>, 5> byKind{ panel.labels, panel.toggles, panel.groupLabels, panel.pickLabels, panel.listLabels };
+                            const std::array<std::span<const HWND>, 6> byKind{ panel.labels, panel.toggles, panel.groupLabels, panel.pickLabels, panel.listLabels, panel.presetLabels };
                             return byKind[static_cast<std::size_t>(row.kind)][row.index];
                         };
                         if (row.kind == Kind::Break)
@@ -2668,7 +2823,7 @@ PanelReading ReadControlPanel(const ControlPanel& panel, const interior::LiveSet
                     // A slider stretched to follow a value past its end is put back where it started, so a reset takes back the
                     // reach as well as the value.
                     static constexpr auto Restored = [](const ControlPanel& panel, std::size_t f, float value) noexcept -> void {
-                        (void)::SendMessageW(panel.sliders[f], TBM_SETRANGEMAX, TRUE, kFields[f].maximum);
+                        (void)::SendMessageW(panel.sliders[f], TBM_SETRANGEMAX, TRUE, SliderTicks(kFields[f].maximum, kFields[f]));
                         Commit(panel, f, StepsOf(value, kFields[f]));
                     };
                     if (IsPushed(panel.resets[f]))
@@ -2680,8 +2835,8 @@ PanelReading ReadControlPanel(const ControlPanel& panel, const interior::LiveSet
                         SetChecked(panel.toggles[t], on);
                 };
                 const interior::Options d = interior::DefaultOptions();
-                const std::array<float, kFieldCount> values = StartingValues(d, interior::DefaultLive(d));
-                const std::array<bool, kToggleCount> on = StartingToggles(d, interior::DefaultLive(d));
+                const std::array<float, kFieldCount> values = StartingValues(d, interior::DefaultLive(d), kDefaultSplit);
+                const std::array<bool, kToggleCount> on = StartingToggles(d, interior::DefaultLive(d), false, false);
                 std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kFieldCount), [&](std::size_t f) { ResetField(panel, f, values[f]); });
                 std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kToggleCount), [&](std::size_t t) { ResetToggle(panel, t, on[t]); });
             };
@@ -2707,42 +2862,295 @@ PanelReading ReadControlPanel(const ControlPanel& panel, const interior::LiveSet
     // A screenshot button keeps its click until the panel is read, and every button is read, so a click on
     // either is taken and none is left waiting for the next reading.
     static constexpr auto CaptureOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> CaptureRequest {
-        static constexpr auto Taken = [] [[nodiscard]] (HWND button) noexcept -> bool {
-            const bool clicked = ::GetWindowLongPtrW(button, GWLP_USERDATA) != 0;
-            if (clicked)
-                (void)::SetWindowLongPtrW(button, GWLP_USERDATA, 0);
-            return clicked;
-        };
-
-        static constexpr auto FolderOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::DirectoryPath {
-            const std::array<wchar_t, kPathCapacity + 1> text = PathTextOf(panel.folderBoxes[static_cast<std::size_t>(Folder::Captures)]);
-            return interior::DirectoryPath::Parse(text.data()).value_or(interior::DirectoryPath{});
-        };
         static constexpr auto TakenFrom = [] [[nodiscard]] (const ControlPanel& panel, Action action) noexcept -> bool { return Taken(panel.actions[static_cast<std::size_t>(action)]); };
-
-        // A comparison row's count box holds a whole number, read as typed; a row without one has a count of its own.
-        static constexpr auto ComparisonOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> ComparisonRequest {
-            static constexpr auto ValuesIn = [] [[nodiscard]] (HWND box) noexcept -> std::uint32_t {
-                if (box == nullptr)
-                    return 1;
-                const std::array<wchar_t, kTextCapacity> text = TextOf(box);
-                return static_cast<std::uint32_t>(std::wcstoul(text.data(), nullptr, 10));
-            };
-
-            static constexpr auto AxisOf = [] [[nodiscard]] (const ControlPanel& panel, std::size_t s) noexcept -> interior::SweepAxis {
-                return interior::SweepAxis{ IsChecked(panel.sweepChecks[s]), ValuesIn(panel.sweepBoxes[s]) };
-            };
-            return ComparisonRequest{ TakenFrom(panel, Action::Compare), infra::Generated<interior::SweepAxis, kSweepCount>([&panel](std::size_t s) { return AxisOf(panel, s); }) };
-        };
         const bool fromCapture = TakenFrom(panel, Action::Screenshot);
         const bool fromModel = TakenFrom(panel, Action::ModelScreenshot);
-        return CaptureRequest{
-            fromCapture || fromModel, TakenFrom(panel, Action::Record), FolderOf(panel), IsOn(panel, Toggle::AllParameters), IsOn(panel, Toggle::CaptureCursor), ComparisonOf(panel)
+        const ComparisonRequest comparison{ TakenFrom(panel, Action::Compare), SweepAxesOf(panel) };
+        return CaptureRequest{ fromCapture || fromModel, TakenFrom(panel, Action::Record), FolderOf(panel), IsOn(panel, Toggle::AllParameters), IsOn(panel, Toggle::CaptureCursor), comparison };
+    };
+
+    static constexpr auto PresetsOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> PresetPanelActions {
+        static constexpr auto TakenSlots = [] [[nodiscard]] (const std::array<HWND, kPresetCount>& buttons) noexcept -> std::array<bool, kPresetCount> {
+            return infra::Generated<bool, kPresetCount>([&buttons](std::size_t s) { return Taken(buttons[s]); });
         };
+        return PresetPanelActions{ TakenSlots(panel.presetToggles), TakenSlots(panel.presetSaves), TakenSlots(panel.presetClears) };
     };
     Arrange(panel);
     const interior::Fraction split = interior::FractionTag::Parse(SettledValue(panel, Field::Split)).value_or(*kCentre);
-    return PanelReading{ LiveOf(panel, current), SurfaceOf(panel), DisplayFrom(ChosenIn(panel, Group::Compare, 0)), split, CaptureOf(panel) };
+    return PanelReading{ LiveOf(panel, current), SurfaceOf(panel), DisplayFrom(ChosenIn(panel, Group::Compare, 0)), split, CaptureOf(panel), PresetsOf(panel) };
+}
+
+interior::PresetSettings ReadPresetSettings(const ControlPanel& panel, const interior::LiveSettings& current) noexcept
+{
+    static constexpr auto SourceOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::SourceSelection {
+        static constexpr auto ZeroMonitor = [] [[nodiscard]] () noexcept -> interior::RequestedMonitor { return interior::RequestedMonitorTag::Parse(0); };
+        const std::size_t chosen = ChosenInList(panel, List::Source, 0);
+        if (chosen < 2)
+            return interior::SourceSelection{ static_cast<interior::MonitorSelectionKind>(chosen), ZeroMonitor() };
+        return interior::SourceSelection{ interior::MonitorSelectionKind::Index, interior::RequestedMonitorTag::Parse(static_cast<std::uint32_t>(chosen - 2)) };
+    };
+
+    static constexpr auto OptionalMonitorOf = [] [[nodiscard]] (const ControlPanel& panel, const interior::SourceSelection& source) noexcept -> std::optional<interior::RequestedMonitor> {
+        static constexpr auto ChosenTarget = [] [[nodiscard]] (const ControlPanel& p) noexcept -> std::optional<interior::RequestedMonitor> {
+            const std::size_t chosen = ChosenInList(p, List::Target, 0);
+            if (chosen == 0)
+                return std::nullopt;
+            return interior::RequestedMonitorTag::Parse(static_cast<std::uint32_t>(chosen - 1));
+        };
+        if (source.kind == interior::MonitorSelectionKind::All)
+            return std::nullopt;
+        return ChosenTarget(panel);
+    };
+
+    static constexpr auto OptionalAdapterOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> std::optional<interior::RequestedAdapter> {
+        const std::size_t chosen = ChosenInList(panel, List::Adapter, 0);
+        if (chosen == 0)
+            return std::nullopt;
+        return interior::RequestedAdapterTag::Parse(static_cast<std::uint32_t>(chosen - 1));
+    };
+
+    static constexpr auto FormatOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::ColorFormat {
+        constexpr std::array<interior::ColorFormat, 2> formats{ interior::ColorFormat::Rgba8, interior::ColorFormat::Rgba16f };
+        return formats[std::min(ChosenIn(panel, Group::Format, 0), formats.size() - 1)];
+    };
+
+    static constexpr auto SrOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::SrMode {
+        constexpr std::array<interior::SrMode, 3> modes{ interior::SrMode::Auto, interior::SrMode::Dlaa, interior::SrMode::Off };
+        return modes[std::min(ChosenIn(panel, Group::Sr, 0), modes.size() - 1)];
+    };
+
+    static constexpr auto SrPresetOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::SrPreset {
+        const std::uint32_t raw = static_cast<std::uint32_t>(std::max(0L, std::lround(SettledValue(panel, Field::SrPreset))));
+        return interior::SrPresetTag::Parse(raw).value_or(interior::DefaultOptions().srPreset);
+    };
+
+    static constexpr auto MotionOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::MotionBackend {
+        constexpr std::array<interior::MotionBackend, 3> backends{ interior::MotionBackend::BuiltIn, interior::MotionBackend::NvOpticalFlow, interior::MotionBackend::None };
+        return backends[std::min(ChosenIn(panel, Group::Motion, 0), backends.size() - 1)];
+    };
+
+    static constexpr auto LevelOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::LevelIndex {
+        const std::uint32_t raw = static_cast<std::uint32_t>(std::max(0L, std::lround(SettledValue(panel, Field::MvLevel))));
+        return interior::LevelIndexTag::Parse(raw).value_or(interior::DefaultOptions().motionFinestLevel);
+    };
+
+    static constexpr auto GridOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::GridSize {
+        constexpr std::array<interior::GridSize, 3> grids{ interior::GridSize::One, interior::GridSize::Two, interior::GridSize::Four };
+        return grids[std::min(ChosenIn(panel, Group::NvofGrid, 0), grids.size() - 1)];
+    };
+
+    static constexpr auto PerfOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::PerfLevel {
+        constexpr std::array<interior::PerfLevel, 3> levels{ interior::PerfLevel::Slow, interior::PerfLevel::Medium, interior::PerfLevel::Fast };
+        return levels[std::min(ChosenIn(panel, Group::NvofPerf, 0), levels.size() - 1)];
+    };
+    const interior::Fraction split = interior::FractionTag::Parse(SettledValue(panel, Field::Split)).value_or(*kCentre);
+    const interior::SourceSelection source = SourceOf(panel);
+    return interior::PresetSettings{ LiveOf(panel, current),
+                                     DisplayFrom(ChosenIn(panel, Group::Compare, 0)),
+                                     split,
+                                     source,
+                                     OptionalMonitorOf(panel, source),
+                                     OptionalAdapterOf(panel),
+                                     FormatOf(panel),
+                                     SrOf(panel),
+                                     SrPresetOf(panel),
+                                     MotionOf(panel),
+                                     LevelOf(panel),
+                                     GridOf(panel),
+                                     PerfOf(panel),
+                                     CursorFrom(ChosenIn(panel, Group::Cursor, 0)),
+                                     LogLevelFrom(ChosenIn(panel, Group::LogLevel, 1)),
+                                     IsOn(panel, Toggle::CaptureBorder),
+                                     IsOn(panel, Toggle::Topmost),
+                                     IsOn(panel, Toggle::RedirectionBitmap),
+                                     IsOn(panel, Toggle::DebugLayer),
+                                     IsOn(panel, Toggle::Indicator),
+                                     IsOn(panel, Toggle::CubinCache),
+                                     FolderOf(panel),
+                                     IsOn(panel, Toggle::AllParameters),
+                                     IsOn(panel, Toggle::CaptureCursor),
+                                     SweepAxesOf(panel) };
+}
+
+void ApplyPresetSettings(const ControlPanel& panel, const interior::PresetSettings& s) noexcept
+{
+    static constexpr auto ApplyFields = [](const ControlPanel& panel, const interior::PresetSettings& s) noexcept -> void {
+        static constexpr auto ValuesOf = [] [[nodiscard]] (const interior::PresetSettings& s) noexcept -> std::array<float, kFieldCount> {
+            return { s.live.tuning.intensity.Get(),
+                     s.live.tuning.localStructure.Get(),
+                     s.live.tuning.localTone.Get(),
+                     s.live.tuning.skinStructure.Get(),
+                     s.live.mvScaleX.Get(),
+                     s.live.mvScaleY.Get(),
+                     s.split.Get(),
+                     s.live.depth.Get(),
+                     s.live.resetThreshold.Get(),
+                     static_cast<float>(s.motionFinestLevel.Get()),
+                     static_cast<float>(s.srPreset.Get()),
+                     static_cast<float>(s.live.passes.Get()) };
+        };
+
+        static constexpr auto ForceField = [](const ControlPanel& panel, std::size_t f, float value) noexcept -> void {
+            static constexpr auto FitSlider = [](HWND slider, int maximum) noexcept -> void {
+                if (static_cast<int>(::SendMessageW(slider, TBM_GETRANGEMAX, 0, 0)) != maximum)
+                    (void)::SendMessageW(slider, TBM_SETRANGEMAX, TRUE, maximum);
+            };
+
+            static constexpr auto PlaceSlider = [](HWND slider, int ticks) noexcept -> void {
+                if (SliderPosition(slider) != ticks)
+                    (void)::SendMessageW(slider, TBM_SETPOS, TRUE, ticks);
+            };
+
+            static constexpr auto KeepAndWriteBox = [](HWND box, int steps, const FieldSpec& spec) noexcept -> void {
+                (void)::SetWindowLongPtrW(box, GWLP_USERDATA, static_cast<LONG_PTR>(steps));
+                WriteBox(box, steps, spec);
+            };
+            const int steps = StepsOf(value, kFields[f]);
+            const int ticks = SliderTicks(steps, kFields[f]);
+            FitSlider(panel.sliders[f], std::max(SliderTicks(kFields[f].maximum, kFields[f]), ticks));
+            PlaceSlider(panel.sliders[f], ticks);
+            KeepAndWriteBox(panel.boxes[f], steps, kFields[f]);
+        };
+        const std::array<float, kFieldCount> values = ValuesOf(s);
+        std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kFieldCount), [&](std::size_t f) { ForceField(panel, f, values[f]); });
+    };
+
+    static constexpr auto ApplyTogglesAndGroups = [](const ControlPanel& panel, const interior::PresetSettings& s) noexcept -> void {
+        static constexpr auto TogglesOf = [] [[nodiscard]] (const interior::PresetSettings& s) noexcept -> std::array<bool, kToggleCount> {
+            return { s.live.neuralRendering,
+                     s.live.tuning.autoMask,
+                     s.live.tuning.skinStructure.Get() < 0.0f,
+                     s.live.tuning.uiCorrection,
+                     s.live.depthInverted,
+                     s.live.vsync,
+                     s.captureBorder,
+                     s.topmost,
+                     s.redirectionBitmap,
+                     s.debugLayer,
+                     s.indicator,
+                     s.cubinCache,
+                     s.captureAllParameters,
+                     s.captureCursor };
+        };
+
+        static constexpr auto GroupsOfPreset = [] [[nodiscard]] (const ControlPanel& panel, const interior::PresetSettings& s) noexcept -> std::array<std::size_t, kGroupCount> {
+            static constexpr auto MotionChoice = [] [[nodiscard]] (const ControlPanel& panel, interior::MotionBackend motion) noexcept -> std::size_t {
+                static constexpr auto LacksOpticalFlow = [] [[nodiscard]] (const ControlPanel& panel, interior::MotionBackend motion) noexcept -> bool {
+                    return !panel.opticalFlow && motion == interior::MotionBackend::NvOpticalFlow;
+                };
+                return LacksOpticalFlow(panel, motion) ? static_cast<std::size_t>(interior::MotionBackend::BuiltIn) : static_cast<std::size_t>(motion);
+            };
+
+            static constexpr auto SrChoice = [] [[nodiscard]] (const ControlPanel& panel, interior::SrMode sr) noexcept -> std::size_t {
+                return panel.superResolution ? static_cast<std::size_t>(sr) : static_cast<std::size_t>(interior::SrMode::Off);
+            };
+
+            static constexpr auto GridChoice = [] [[nodiscard]] (interior::GridSize grid) noexcept -> std::size_t {
+                constexpr std::array<interior::GridSize, 3> grids{ interior::GridSize::One, interior::GridSize::Two, interior::GridSize::Four };
+                const auto found = std::ranges::find(grids, grid);
+                return found == grids.end() ? 0 : static_cast<std::size_t>(std::ranges::distance(grids.begin(), found));
+            };
+            return { ChoiceOfDisplay(s.display),
+                     interior::StyleCode(s.live.tuning.style),
+                     static_cast<std::size_t>(s.cursor),
+                     MotionChoice(panel, s.motion),
+                     GridChoice(s.nvofGrid),
+                     static_cast<std::size_t>(s.nvofPerf),
+                     SrChoice(panel, s.sr),
+                     static_cast<std::size_t>(s.format),
+                     static_cast<std::size_t>(s.logLevel) };
+        };
+
+        static constexpr auto SetToggleOnly = [](HWND check, bool checked) noexcept -> void {
+            if (IsChecked(check) != checked)
+                SetChecked(check, checked);
+        };
+        const std::array<bool, kToggleCount> on = TogglesOf(s);
+        const std::array<std::size_t, kGroupCount> groups = GroupsOfPreset(panel, s);
+        std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kToggleCount), [&](std::size_t t) { SetToggleOnly(panel.toggles[t], on[t]); });
+        std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kGroupCount), [&](std::size_t g) { ChooseOnly(ChoicesOf(panel, static_cast<Group>(g)), groups[g]); });
+    };
+
+    static constexpr auto ApplyLists = [](const ControlPanel& panel, const interior::PresetSettings& s) noexcept -> void {
+        static constexpr auto SourceChoice = [] [[nodiscard]] (const interior::SourceSelection& source) noexcept -> std::size_t {
+            if (source.kind != interior::MonitorSelectionKind::Index)
+                return static_cast<std::size_t>(source.kind);
+            return static_cast<std::size_t>(source.index.Get()) + 2u;
+        };
+
+        static constexpr auto TargetChoice = [] [[nodiscard]] (const interior::SourceSelection& source, const std::optional<interior::RequestedMonitor>& target) noexcept -> std::size_t {
+            static constexpr auto HasSpecificTarget = [] [[nodiscard]] (const interior::SourceSelection& src, const std::optional<interior::RequestedMonitor>& tgt) noexcept -> bool {
+                return src.kind != interior::MonitorSelectionKind::All && tgt.has_value();
+            };
+            return HasSpecificTarget(source, target) ? static_cast<std::size_t>(target->Get()) + 1u : 0u;
+        };
+
+        static constexpr auto AdapterChoice = [] [[nodiscard]] (const std::optional<interior::RequestedAdapter>& adapter) noexcept -> std::size_t {
+            return adapter.has_value() ? static_cast<std::size_t>(adapter->Get()) + 1u : 0u;
+        };
+
+        static constexpr auto ClampedChoice = [] [[nodiscard]] (std::size_t wanted, std::size_t count) noexcept -> std::size_t { return wanted < count ? wanted : 0u; };
+
+        static constexpr auto ChooseInList = [](const ControlPanel& panel, List list, std::size_t wanted) noexcept -> void {
+            const std::span<const HWND> choices = ChoicesOfList(panel, list);
+            if (!choices.empty())
+                ChooseOnly(choices, ClampedChoice(wanted, choices.size()));
+        };
+        ChooseInList(panel, List::Preset, s.live.tuning.preset.Get());
+        ChooseInList(panel, List::Source, SourceChoice(s.source));
+        ChooseInList(panel, List::Target, TargetChoice(s.source, s.target));
+        ChooseInList(panel, List::Adapter, AdapterChoice(s.adapter));
+    };
+
+    static constexpr auto ApplyCaptureControls = [](const ControlPanel& panel, const interior::PresetSettings& s) noexcept -> void {
+        static constexpr auto ApplySweepRow = [](const ControlPanel& panel, std::size_t i, const interior::SweepAxis& axis) noexcept -> void {
+            static constexpr auto WriteSweepValues = [](HWND spin, HWND box, std::uint32_t raw) noexcept -> void {
+                const std::array<wchar_t, 17> wide = SweepValuesText(raw);
+                (void)::SendMessageW(spin, UDM_SETPOS32, 0, static_cast<LPARAM>(ClampedSweepValues(raw)));
+                WriteText(box, wide.data());
+            };
+            SetChecked(panel.sweepChecks[i], axis.on);
+            if (panel.sweepSpins[i] != nullptr)
+                WriteSweepValues(panel.sweepSpins[i], panel.sweepBoxes[i], axis.values);
+        };
+        WriteText(panel.folderBoxes[static_cast<std::size_t>(Folder::Captures)], s.captureFolder.CString());
+        std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kSweepCount), [&](std::size_t i) { ApplySweepRow(panel, i, s.sweeps[i]); });
+    };
+    ApplyFields(panel, s);
+    ApplyTogglesAndGroups(panel, s);
+    ApplyLists(panel, s);
+    ApplyCaptureControls(panel, s);
+}
+
+void ApplyModelEnabled(const ControlPanel& panel, bool enabled) noexcept
+{
+    const HWND check = panel.toggles[static_cast<std::size_t>(Toggle::NeuralRendering)];
+    if (IsChecked(check) != enabled)
+        SetChecked(check, enabled);
+}
+
+void ApplyPresetStatuses(const ControlPanel& panel, const interior::PresetState& state, const interior::PresetKeyStates& keys) noexcept
+{
+    static constexpr auto EnableOnly = [](HWND control, bool enabled) noexcept -> void {
+        if ((::IsWindowEnabled(control) != FALSE) != enabled)
+            (void)::EnableWindow(control, static_cast<BOOL>(enabled));
+    };
+
+    static constexpr auto ApplySlotStatus = [](const ControlPanel& panel, const interior::PresetState& state, const interior::PresetKeyStates& keys, std::size_t s) noexcept -> void {
+        const infra::Result<interior::PresetSlot, interior::UnitError> slot = interior::PresetSlotTag::Parse(static_cast<std::uint32_t>(s));
+        ENSURE(slot.has_value());
+        const interior::PresetSummary summary = interior::DescribePresetSlot(state, keys, *slot);
+        const std::array<wchar_t, interior::PresetSummary::Capacity + 1> wide = infra::WidenedChars<interior::PresetSummary::Capacity + 1>(summary.Get());
+        WriteText(panel.presetLabels[s], wide.data());
+    };
+
+    static constexpr auto ApplySlotButtons = [](const ControlPanel& panel, const interior::PresetBank& slots, std::size_t s) noexcept -> void {
+        const bool assigned = slots[s].has_value();
+        EnableOnly(panel.presetToggles[s], assigned);
+        EnableOnly(panel.presetClears[s], assigned);
+    };
+    std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kPresetCount), [&](std::size_t s) { ApplySlotStatus(panel, state, keys, s); });
+    std::ranges::for_each(std::views::iota(std::size_t{ 0 }, kPresetCount), [&](std::size_t s) { ApplySlotButtons(panel, state.slots, s); });
 }
 
 // The window a session was following has gone: the panel lets go of it too, so what it shows is the source
@@ -2853,18 +3261,6 @@ interior::CommandLine RestartCommandLine(const ControlPanel& panel, const interi
     return WithPaths(line, options);
 }
 
-void ApplyDisplay(const ControlPanel& panel, interior::DisplayMode display) noexcept
-{
-    static constexpr auto ChooseOnly = [](std::span<const HWND> group, std::size_t index) noexcept -> void {
-        std::ranges::for_each(std::views::iota(std::size_t{ 0 }, group.size()), [group, index](std::size_t i) { SetChecked(group[i], i == index); });
-    };
-    ChooseOnly(ChoicesOf(panel, Group::Compare), ChoiceOfDisplay(display));
-}
-
-void ApplySplit(const ControlPanel& panel, interior::Fraction split) noexcept
-{
-    Commit(panel, static_cast<std::size_t>(Field::Split), StepsOf(split.Get(), kFields[static_cast<std::size_t>(Field::Split)]));
-}
 void ApplyRecording(const ControlPanel& panel, const std::optional<interior::Microseconds>& elapsed) noexcept
 {
     static constexpr auto ElapsedText = [] [[nodiscard]] (interior::Microseconds elapsed) noexcept -> std::array<wchar_t, 16> {

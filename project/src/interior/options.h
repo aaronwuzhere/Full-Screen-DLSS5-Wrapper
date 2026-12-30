@@ -139,6 +139,7 @@ constexpr std::size_t kMaxArguments = 64;
 [[nodiscard]] Options DefaultOptions() noexcept;
 // The live settings a session starts from, taken from the options it was given.
 [[nodiscard]] LiveSettings DefaultLive(const Options& options) noexcept;
+[[nodiscard]] Result<Options, OptionsError> ParseOptionsFrom(std::span<const std::wstring_view> arguments, const Options& defaults) noexcept;
 [[nodiscard]] Result<Options, OptionsError> ParseOptions(std::span<const std::wstring_view> arguments) noexcept;
 [[nodiscard]] std::string_view UsageText() noexcept;
 [[nodiscard]] std::string_view Describe(OptionsErrorKind kind) noexcept;

@@ -1,6 +1,8 @@
 #pragma once
 #include "effects/real/com.h"
+#include "infrastructure/bounded_vector.h"
 #include "interior/monitors.h"
+#include "interior/presets.h"
 
 #include <optional>
 
@@ -17,19 +19,17 @@ struct WindowSettings
 struct OutputWindow
 {
     UniqueWindow handle;
-    interior::ScreenRect rect;
 };
+
+using PresetHotkeyEvents = infra::BoundedVector<interior::PresetSlot, 16>;
 
 struct WindowEvents
 {
     bool quit;
-    bool toggleOriginal;
-    bool toggleSplit;
+    PresetHotkeyEvents presetHotkeys;
 };
 
-constexpr int kHotkeyToggleOriginal = 1;
-constexpr int kHotkeyToggleSplit = 2;
-constexpr int kHotkeyQuit = 3;
+constexpr int kHotkeyPresetBase = 100;
 
 // Registers a window class, treating "already registered" as success. Shared with the control panel.
 [[nodiscard]] infra::Status<Error> RegisterWindowClass(const WNDCLASSEXW& description) noexcept;
@@ -83,16 +83,14 @@ void RaiseOutputWindow(const OutputWindow& window) noexcept;
 // Puts a window back into every capture on the machine, for when our own capture excludes it by name.
 [[nodiscard]] infra::Status<Error> UncoverWindow(HWND window) noexcept;
 [[nodiscard]] infra::Result<OutputWindow, Error> CreateOutputWindow(const interior::ScreenRect& rect, const WindowSettings& settings) noexcept;
-[[nodiscard]] infra::Status<Error> RegisterHotkeys(const OutputWindow& window) noexcept;
+// Registers bare F1 through F12 (MOD_NOREPEAT) for every slot with a saved preset, and unregisters cleared
+// slots so unassigned keys pass through to other programs. A key held by Windows or another program is marked Busy.
+[[nodiscard]] interior::PresetKeyStates SyncPresetHotkeys(const OutputWindow& window, const interior::PresetAssignedMask& assigned, const interior::PresetKeyStates& previous) noexcept;
 void ShowOutputWindow(const OutputWindow& window) noexcept;
 [[nodiscard]] infra::Result<WindowEvents, Error> PumpEvents(const OutputWindow& window) noexcept;
 
 // Changes how the output window behaves: whether the capture sees it, whether it stays above everything,
 // and whether the mouse passes through it. The redirection surface is fixed when the window is made.
 [[nodiscard]] infra::Status<Error> ApplyWindowSettings(const OutputWindow& window, const WindowSettings& settings) noexcept;
-
-// Where the split divider should sit, or nothing when it is not being dragged. Holding the hotkey
-// modifiers and moving the cursor drags it; no button is involved, so the desktop keeps its clicks.
-[[nodiscard]] std::optional<interior::Fraction> SplitRequest(const OutputWindow& window) noexcept;
 
 } // namespace real

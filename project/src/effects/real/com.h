@@ -53,7 +53,6 @@ enum class ApiCall : std::uint8_t {
     RegisterClassExW,
     CreateWindowExW,
     SetWindowDisplayAffinity,
-    RegisterHotKey,
     CreateProcess,
     RoInitialize,
     SetEnvironmentVariable,
@@ -156,6 +155,20 @@ enum class ApiCall : std::uint8_t {
     MfWriteSample,
     MfFinalize,
     PngWriteTimeout,
+    PresetPathTooLong,
+    OpenPresetFile,
+    ReadPresetFile,
+    PresetFileTooLarge,
+    ParsePresetFile,
+    WritePresetFile,
+    ReplacePresetFile,
+    StartupPathTooLong,
+    OpenStartupFile,
+    ReadStartupFile,
+    StartupFileTooLarge,
+    ParseStartupFile,
+    WriteStartupFile,
+    ReplaceStartupFile,
 };
 
 struct Error

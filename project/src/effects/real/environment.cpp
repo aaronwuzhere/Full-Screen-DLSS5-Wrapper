@@ -2,6 +2,7 @@
 
 #include "effects/real/clock.h"
 #include "effects/real/exclusion.h"
+#include "effects/real/preset_store.h"
 #include "infrastructure/checked.h"
 #include "infrastructure/fold.h"
 #include "infrastructure/text.h"
@@ -177,11 +178,15 @@ struct Ready
 
 // --- per frame ----------------------------------------------------------------------------------------------
 
-// What the frame is read from besides the GPU: the output window and, when there is one, the panel.
+// What the frame is read from besides the GPU: the output window, the panel when there is one, and saved presets.
 struct Surroundings
 {
+    const SessionPlan& plan;
     const OutputWindow& window;
     const ControlPanel* panel;
+    PresetSession& presets;
+    const Console& console;
+    const interior::SurfaceSettings& surface;
 };
 
 struct Prepared
@@ -190,10 +195,237 @@ struct Prepared
     interior::BackBufferIndex backBuffer;
     std::optional<interior::Fraction> unmatched;
     interior::Instant now;
-    std::optional<interior::Fraction> splitRequest;
     std::optional<PanelReading> reading;
     bool panelClosed;
 };
+
+[[nodiscard]] Status<Error> SyncSessionHotkeys(const OutputWindow& window, const Console& console, PresetSession& presets, bool freshWindow) noexcept
+{
+    static constexpr auto PriorKeys = [] [[nodiscard]] (const PresetSession& p, bool fresh) noexcept -> interior::PresetKeyStates { return fresh ? interior::PresetKeyStates{} : p.keys; };
+
+    static constexpr auto WarnBusyKeys = [] [[nodiscard]] (const Console& console, const interior::PresetKeyStates& keys,
+                                                           const std::array<bool, interior::kPresetSlotCount>& warned) noexcept -> Result<std::array<bool, interior::kPresetSlotCount>, Error> {
+        static constexpr auto LogNewlyBusy = [] [[nodiscard]] (const Console& c, std::size_t idx, interior::PresetKeyStatus status, bool alreadyWarned) noexcept -> Status<Error> {
+            static constexpr auto WarnOnce = [] [[nodiscard]] (const Console& con, std::size_t slotIndex, bool warnedBefore) noexcept -> Status<Error> {
+                if (warnedBefore)
+                    return {};
+                const infra::BoundedString<char, 160> line =
+                    infra::Formatted<160>("Hotkey F{} could not be registered globally because another application or Windows holds it; use the Presets tab Toggle button", slotIndex + 1u);
+                return Log(con, interior::LogLevel::Warn, line.Get());
+            };
+            return status == interior::PresetKeyStatus::Busy ? WarnOnce(c, idx, alreadyWarned) : Status<Error>{};
+        };
+        return infra::ForEach(std::views::iota(std::size_t{ 0 }, interior::kPresetSlotCount), Status<Error>{}, [&](std::size_t i) { return LogNewlyBusy(console, i, keys[i], warned[i]); })
+            .transform([&] { return infra::Generated<bool, interior::kPresetSlotCount>([&](std::size_t i) { return keys[i] == interior::PresetKeyStatus::Busy; }); });
+    };
+    const interior::PresetKeyStates nextKeys = SyncPresetHotkeys(window, interior::AssignedPresetSlots(presets.state.slots), PriorKeys(presets, freshWindow));
+    return WarnBusyKeys(console, nextKeys, presets.busyWarned).transform([&](const std::array<bool, interior::kPresetSlotCount>& nextWarned) {
+        presets.keys = nextKeys;         // WAIVER(R2): effect-layer hotkey registration status, replaced whole when slots or windows change.
+        presets.busyWarned = nextWarned; // WAIVER(R2): per-slot warning latch, replaced whole alongside hotkey status.
+    });
+}
+
+[[nodiscard]] interior::PresetSettings ReadPanelPreset(const ControlPanel& panel, const interior::LiveSettings& fallbackLive, interior::SrMode configuredSr) noexcept
+{
+    const interior::PresetSettings read = ReadPresetSettings(panel, fallbackLive);
+    if (panel.superResolution)
+        return read;
+    interior::PresetSettings preserved = read; // WAIVER(R2): disabled SR radio group holds session fallback Off rather than the configured SrMode.
+    preserved.sr = configuredSr;
+    return preserved;
+}
+
+[[nodiscard]] bool NeedsPresetViewUpdate(const interior::PresetState& before, const interior::PresetState& after, bool didEdit) noexcept
+{
+    return didEdit || before != after;
+}
+
+[[nodiscard]] Result<PanelReading, Error> SyncedWithPanelPresets(const OutputWindow& window, const ControlPanel& panel, const Console& console, PresetSession& presets,
+                                                                 const PresetHotkeyEvents& hotkeys, const PanelReading& first) noexcept
+{
+    struct EditOutcome
+    {
+        interior::PresetState state;
+        bool edited;
+    };
+
+    struct PressOutcome
+    {
+        interior::PresetState state;
+        bool changed;
+        std::optional<interior::SrMode> appliedSr;
+    };
+
+    static constexpr auto EditedSlots = [] [[nodiscard]] (const ControlPanel& panel, const PanelReading& first, const interior::PresetState& initial,
+                                                          interior::SrMode configuredSr) noexcept -> EditOutcome {
+        static constexpr auto ApplySlotEdit = [] [[nodiscard]] (const ControlPanel& panel, const interior::LiveSettings& live, interior::SrMode configuredSr, const PresetPanelActions& actions,
+                                                                EditOutcome so, std::size_t index) noexcept -> EditOutcome {
+            static constexpr auto ApplySaved = [] [[nodiscard]] (const ControlPanel& panel, const interior::LiveSettings& live, interior::SrMode configuredSr, EditOutcome so,
+                                                                 interior::PresetSlot slot, bool saved) noexcept -> EditOutcome {
+                if (!saved)
+                    return so;
+                return EditOutcome{ interior::SavePreset(so.state, slot, ReadPanelPreset(panel, live, configuredSr)), true };
+            };
+
+            static constexpr auto ApplyCleared = [] [[nodiscard]] (EditOutcome so, interior::PresetSlot slot, bool cleared) noexcept -> EditOutcome {
+                if (!cleared)
+                    return so;
+                return EditOutcome{ interior::ClearPreset(so.state, slot), true };
+            };
+            const infra::Result<interior::PresetSlot, interior::UnitError> slot = interior::PresetSlotTag::Parse(static_cast<std::uint32_t>(index));
+            ENSURE(slot.has_value());
+            return ApplyCleared(ApplySaved(panel, live, configuredSr, so, *slot, actions.saved[index]), *slot, actions.cleared[index]);
+        };
+        const interior::PresetState reconciled = interior::ReconcilePresetActive(initial, first.live);
+        return std::ranges::fold_left(std::views::iota(std::size_t{ 0 }, kPresetCount), EditOutcome{ reconciled, false },
+                                      [&](EditOutcome so, std::size_t i) { return ApplySlotEdit(panel, first.live, configuredSr, first.presets, so, i); });
+    };
+
+    static constexpr auto AppliedPresses = [] [[nodiscard]] (const ControlPanel& panel, const interior::PresetState& state, const PresetHotkeyEvents& hotkeys,
+                                                             const std::array<bool, kPresetCount>& panelToggles) noexcept -> PressOutcome {
+        static constexpr auto StepPress = [] [[nodiscard]] (const ControlPanel& panel, const PressOutcome& so, interior::PresetSlot slot) noexcept -> PressOutcome {
+            static constexpr auto ApplyTransition = [] [[nodiscard]] (const ControlPanel& panel, const interior::PresetTransition& step) noexcept -> bool {
+                static constexpr auto ApplyChange = [](const ControlPanel& p, const interior::PresetTransition& s) noexcept -> void {
+                    if (s.kind == interior::PresetEffectKind::Activate)
+                    {
+                        ENSURE(s.applied.has_value());
+                        ApplyPresetSettings(p, *s.applied);
+                        return;
+                    }
+                    ApplyModelEnabled(p, false);
+                };
+                if (step.kind == interior::PresetEffectKind::None)
+                    return false;
+                ApplyChange(panel, step);
+                return true;
+            };
+            const interior::PresetTransition step = interior::PressPreset(so.state, slot);
+            const bool didChange = ApplyTransition(panel, step);
+            const std::optional<interior::SrMode> sr = step.applied.has_value() ? std::optional<interior::SrMode>{ step.applied->sr } : so.appliedSr;
+            return PressOutcome{ step.state, didChange ? true : so.changed, sr };
+        };
+
+        static constexpr auto StepClicked = [] [[nodiscard]] (const ControlPanel& panel, const PressOutcome& so, std::size_t index, bool clicked) noexcept -> PressOutcome {
+            if (!clicked)
+                return so;
+            const infra::Result<interior::PresetSlot, interior::UnitError> slot = interior::PresetSlotTag::Parse(static_cast<std::uint32_t>(index));
+            ENSURE(slot.has_value());
+            return StepPress(panel, so, *slot);
+        };
+        const PressOutcome afterKeys =
+            std::ranges::fold_left(hotkeys.Items(), PressOutcome{ state, false, std::nullopt }, [&panel](const PressOutcome& so, interior::PresetSlot slot) { return StepPress(panel, so, slot); });
+        return std::ranges::fold_left(std::views::iota(std::size_t{ 0 }, kPresetCount), afterKeys,
+                                      [&panel, &panelToggles](const PressOutcome& so, std::size_t i) { return StepClicked(panel, so, i, panelToggles[i]); });
+    };
+
+    static constexpr auto SaveEditedSlots = [] [[nodiscard]] (const interior::DirectoryPath& directory, const interior::PresetBank& slots, bool edited) noexcept -> Status<Error> {
+        if (!edited)
+            return {};
+        return SavePresetBank(directory, slots);
+    };
+
+    static constexpr auto CommitPresetSession = [] [[nodiscard]] (const OutputWindow& window, const ControlPanel& panel, const Console& console, PresetSession& presets, const PressOutcome& pressed,
+                                                                  bool edited) noexcept -> Status<Error> {
+        static constexpr auto SyncEditedHotkeys = [] [[nodiscard]] (const OutputWindow& w, const Console& c, PresetSession& p, bool didEdit) noexcept -> Status<Error> {
+            if (!didEdit)
+                return {};
+            return SyncSessionHotkeys(w, c, p, false);
+        };
+
+        static constexpr auto NextConfiguredSr = [] [[nodiscard]] (const ControlPanel& pnl, interior::SrMode current, const std::optional<interior::SrMode>& applied) noexcept -> interior::SrMode {
+            if (pnl.superResolution)
+                return ReadPresetSettings(pnl, interior::DefaultLive(interior::DefaultOptions())).sr;
+            return applied.value_or(current);
+        };
+
+        static constexpr auto RecordPressed = [](const ControlPanel& pnl, PresetSession& p, const PressOutcome& outcome) noexcept -> void {
+            p.state = outcome.state;                                                   // WAIVER(R2): preset bank and active slot live across frames and sessions, replaced whole after persistence.
+            p.configuredSr = NextConfiguredSr(pnl, p.configuredSr, outcome.appliedSr); // WAIVER(R2): tracks configured SrMode when the panel's SR radio group is disabled.
+        };
+        const bool updateView = NeedsPresetViewUpdate(presets.state, pressed.state, edited);
+        RecordPressed(panel, presets, pressed);
+        return SyncEditedHotkeys(window, console, presets, edited).transform([&] {
+            if (updateView)
+                ApplyPresetStatuses(panel, presets.state, presets.keys);
+        });
+    };
+
+    static constexpr auto RereadIfChanged = [] [[nodiscard]] (const ControlPanel& panel, const PanelReading& first, bool changed) noexcept -> PanelReading {
+        static constexpr auto MergedCapture = [] [[nodiscard]] (const CaptureRequest& initial, const CaptureRequest& updated) noexcept -> CaptureRequest {
+            const ComparisonRequest comparison{ initial.comparison.start, updated.comparison.axes };
+            return CaptureRequest{ initial.screenshot, initial.record, updated.folder, updated.everything, updated.cursor, comparison };
+        };
+        if (!changed)
+            return first;
+        const PanelReading reread = ReadControlPanel(panel, first.live);
+        return PanelReading{ reread.live, reread.surface, reread.display, reread.split, MergedCapture(first.capture, reread.capture), first.presets };
+    };
+    const EditOutcome edited = EditedSlots(panel, first, presets.state, presets.configuredSr);
+    return SaveEditedSlots(presets.executableDirectory, edited.state.slots, edited.edited).and_then([&]() -> Result<PanelReading, Error> {
+        const PressOutcome pressed = AppliedPresses(panel, edited.state, hotkeys, first.presets.toggled);
+        return CommitPresetSession(window, panel, console, presets, pressed, edited.edited).transform([&] { return RereadIfChanged(panel, first, pressed.changed); });
+    });
+}
+
+[[nodiscard]] Result<std::optional<PanelReading>, Error> HeadlessPresetReading(const SessionPlan& plan, const Console& console, PresetSession& presets, const PresetHotkeyEvents& hotkeys,
+                                                                               const interior::FrameState& state, const interior::SurfaceSettings& surface) noexcept
+{
+    struct HeadlessStep
+    {
+        interior::PresetState state;
+        std::optional<PanelReading> reading;
+    };
+
+    static constexpr auto ApplyHeadless = [] [[nodiscard]] (const SessionPlan& plan, const Console& console, PresetSession& presets, const PresetHotkeyEvents& hotkeys,
+                                                            const interior::FrameState& state, const interior::SurfaceSettings& surface) noexcept -> Result<std::optional<PanelReading>, Error> {
+        static constexpr auto StepKey = [] [[nodiscard]] (const PanelReading& base, const HeadlessStep& so, interior::PresetSlot slot) noexcept -> HeadlessStep {
+            static constexpr auto NextReading = [] [[nodiscard]] (const PanelReading& fallback, const std::optional<PanelReading>& prior,
+                                                                  const interior::PresetTransition& step) noexcept -> std::optional<PanelReading> {
+                static constexpr auto ChangedReading = [] [[nodiscard]] (const PanelReading& fb, const std::optional<PanelReading>& prev,
+                                                                         const interior::PresetTransition& st) noexcept -> PanelReading {
+                    static constexpr auto ActivatedReading = [] [[nodiscard]] (const interior::SurfaceSettings& surf, const interior::PresetSettings& p) noexcept -> PanelReading {
+                        const interior::SurfaceSettings nextSurface{ p.cursor, p.captureBorder, surf.displayAffinity, surf.clickThrough, p.logLevel };
+                        return PanelReading{ p.live, nextSurface, p.display, p.split, CaptureRequest{}, PresetPanelActions{} };
+                    };
+
+                    static constexpr auto DeactivatedReading = [] [[nodiscard]] (const PanelReading& current) noexcept -> PanelReading {
+                        interior::LiveSettings off = current.live; // WAIVER(R2): a copy with neuralRendering turned off, returned immediately.
+                        off.neuralRendering = false;
+                        return PanelReading{ off, current.surface, current.display, current.split, CaptureRequest{}, PresetPanelActions{} };
+                    };
+                    if (st.kind == interior::PresetEffectKind::Activate)
+                    {
+                        ENSURE(st.applied.has_value());
+                        return ActivatedReading(fb.surface, *st.applied);
+                    }
+                    return DeactivatedReading(prev.value_or(fb));
+                };
+                if (step.kind == interior::PresetEffectKind::None)
+                    return prior;
+                return ChangedReading(fallback, prior, step);
+            };
+            const interior::PresetTransition step = interior::PressPreset(so.state, slot);
+            return HeadlessStep{ step.state, NextReading(base, so.reading, step) };
+        };
+
+        static constexpr auto FoldHeadless = [] [[nodiscard]] (PresetSession& ps, const PresetHotkeyEvents& keys, const interior::FrameState& st,
+                                                               const interior::SurfaceSettings& surf) noexcept -> std::optional<PanelReading> {
+            const PanelReading base{ st.controls, surf, st.display, st.split, CaptureRequest{}, PresetPanelActions{} };
+            const HeadlessStep initial{ interior::ReconcilePresetActive(ps.state, st.controls), std::nullopt };
+            const HeadlessStep finalStep = std::ranges::fold_left(keys.Items(), initial, [&base](const HeadlessStep& so, interior::PresetSlot slot) { return StepKey(base, so, slot); });
+            ps.state = finalStep.state; // WAIVER(R2): active preset slot in headless mode, replaced whole on hotkey presses.
+            return finalStep.reading;
+        };
+        if (!plan.neuralRendering)
+            return Log(console, interior::LogLevel::Warn, "Preset hotkey ignored: start without --nr=off or keep --gui=on so presets can enable the model").transform([] {
+                return std::optional<PanelReading>{};
+            });
+        return FoldHeadless(presets, hotkeys, state, surface);
+    };
+    if (hotkeys.IsEmpty())
+        return std::optional<PanelReading>{};
+    return ApplyHeadless(plan, console, presets, hotkeys, state, surface);
+}
 
 [[nodiscard]] FrameContext WithFence(const FrameContext& f, interior::FenceValue fence) noexcept
 {
@@ -207,9 +439,9 @@ struct Prepared
 
 } // namespace
 
-RealEnvironment::RealEnvironment(HeldFiles held, Gpu gpu, const SessionPlan& plan, OutputWindow window, const ControlPanel* panel, const Console& console, const EnvironmentSettings& settings,
-                                 const interior::Options& options, std::uint32_t finestPixels, interior::FenceValue fence, interior::Instant start) noexcept
-    : held_(std::move(held)), gpu_(std::move(gpu)), plan_(plan), window_(std::move(window)), panel_(panel), console_(console), finestPixels_(finestPixels),
+RealEnvironment::RealEnvironment(HeldFiles held, Gpu gpu, const SessionPlan& plan, OutputWindow window, const ControlPanel* panel, PresetSession& presets, const Console& console,
+                                 const EnvironmentSettings& settings, const interior::Options& options, std::uint32_t finestPixels, interior::FenceValue fence, interior::Instant start) noexcept
+    : held_(std::move(held)), gpu_(std::move(gpu)), plan_(plan), window_(std::move(window)), panel_(panel), presets_(presets), console_(console), finestPixels_(finestPixels),
       frame_{ interior::FrameNumberTag::Parse(0), *kZeroSlot, *kZeroSet, false, fence }, stats_{ start, 0, 0 }, applied_(settings), clearedDepth_(plan.depth), restartWanted_(false), resized_(false),
       pending_(plan.source), since_(start), options_(options), built_(ShapeOf(panel)), wanted_(built_), asked_(start), abandoned_(false), snapshot_(std::nullopt), recording_(std::nullopt),
       comparison_(std::nullopt), cursor_(std::nullopt), writer_(std::make_unique<PngWriter>()), now_(start)
@@ -386,6 +618,19 @@ void RealEnvironment::Reconsidered(interior::Instant now) noexcept
     Considering(SessionShape(*panel_), now);
 }
 
+void RealEnvironment::RequestModelRebuildIfNeeded(const std::optional<PanelReading>& reading) noexcept
+{
+    static constexpr auto AsksToEnableModel = [] [[nodiscard]] (const std::optional<PanelReading>& r) noexcept -> bool { return r.has_value() && r->live.neuralRendering; };
+
+    static constexpr auto CanRebuildFromPanel = [] [[nodiscard]] (const SessionPlan& plan, const ControlPanel* panel) noexcept -> bool { return !plan.neuralRendering && panel != nullptr; };
+
+    static constexpr auto NeedsModelSession = [] [[nodiscard]] (const SessionPlan& plan, const ControlPanel* panel, const std::optional<PanelReading>& r) noexcept -> bool {
+        return CanRebuildFromPanel(plan, panel) && AsksToEnableModel(r);
+    };
+    if (NeedsModelSession(plan_, panel_, reading))
+        restartWanted_ = true; // WAIVER(R2): set once, so a session built without neural rendering rebuilds with it before evaluating NrOutput.
+}
+
 // The three ways a session ends short of the operator quitting: the window it was working on changed size,
 // the panel settled on other settings, or the window it was working on went away.
 bool RealEnvironment::AsksForSettings() const noexcept
@@ -398,36 +643,96 @@ bool RealEnvironment::AsksToEnd() const noexcept
     return resized_ || AsksForSettings();
 }
 
-Result<FrameStart, Error> RealEnvironment::Began(const Begun& begun) noexcept
+namespace {
+
+[[nodiscard]] Begun PreparedForFrame(const Begun& begun, bool ending, const std::optional<Comparison>& comparison) noexcept
 {
-    static constexpr auto StoppedIf = [] [[nodiscard]] (const Begun& begun, bool ending) noexcept -> Begun {
-        static constexpr auto Stopping = [] [[nodiscard]] (const Begun& begun) noexcept -> Begun {
-            interior::FrameInput input = begun.input; // WAIVER(R2): a copy with one answer replaced, read once after.
-            input.quit = true;
-            return Begun{ begun.frame, input, begun.reading };
-        };
-        return ending ? Stopping(begun) : begun;
+    static constexpr auto StoppedIf = [] [[nodiscard]] (const Begun& b, bool end) noexcept -> Begun {
+        if (!end)
+            return b;
+        interior::FrameInput input = b.input; // WAIVER(R2): a copy with one answer replaced, read once after.
+        input.quit = true;
+        return Begun{ b.frame, input, b.reading };
     };
     // While a comparison capture runs, the frame runs the combination it asks for rather than what the panel says.
-    static constexpr auto Overridden = [] [[nodiscard]] (const Begun& begun, const std::optional<Comparison>& comparison) noexcept -> Begun {
-        static constexpr auto ControlsOf = [] [[nodiscard]] (const std::optional<Comparison>& comparison) noexcept -> std::optional<interior::LiveSettings> {
-            if (!comparison.has_value())
-                return std::nullopt;
-            return ComparisonControls(*comparison);
-        };
-        const std::optional<interior::LiveSettings> controls = ControlsOf(comparison);
-        if (!controls.has_value())
-            return begun;
-        interior::FrameInput input = begun.input; // WAIVER(R2): a copy with one answer replaced, read once after.
-        input.controlRequest = controls;
-        return Begun{ begun.frame, input, begun.reading };
+    static constexpr auto Overridden = [] [[nodiscard]] (const Begun& b, const std::optional<Comparison>& comp) noexcept -> Begun {
+        if (!comp.has_value())
+            return b;
+        interior::FrameInput input = b.input; // WAIVER(R2): a copy with one answer replaced, read once after.
+        input.controlRequest = ComparisonControls(*comp);
+        return Begun{ b.frame, input, b.reading };
     };
+    return Overridden(StoppedIf(begun, ending), comparison);
+}
+
+} // namespace
+
+interior::StartupState RealEnvironment::SnapshotStartup(const std::optional<PanelReading>& reading) const noexcept
+{
+    static constexpr auto FallbackLive = [] [[nodiscard]] (const std::optional<PanelReading>& r, const interior::LiveSettings& prior) noexcept -> interior::LiveSettings {
+        return r.has_value() ? r->live : prior;
+    };
+
+    static constexpr auto HeadlessStartup = [] [[nodiscard]] (const PresetSession& presets, const std::optional<PanelReading>& r) noexcept -> interior::StartupState {
+        if (!r.has_value())
+            return presets.currentStartup;
+        const interior::PresetSettings updated = interior::UpdatedLivePreset(presets.currentStartup.settings, r->live, r->display, r->split, r->surface);
+        return interior::StartupState{ .settings = updated, .active = interior::ReconcilePresetActive(presets.state, updated.live).active };
+    };
+    if (panel_ == nullptr)
+        return HeadlessStartup(presets_, reading);
+    const interior::PresetSettings settings = ReadPanelPreset(*panel_, FallbackLive(reading, presets_.currentStartup.settings.live), presets_.configuredSr);
+    return interior::StartupState{ .settings = settings, .active = interior::ReconcilePresetActive(presets_.state, settings.live).active };
+}
+
+Status<Error> RealEnvironment::AutosavedStartup(const std::optional<PanelReading>& reading) noexcept
+{
+    static constexpr auto NoteChanged = [](PresetSession& presets, const interior::StartupState& next, interior::Instant now) noexcept -> Status<Error> {
+        presets.currentStartup = next;  // WAIVER(R2): latest startup snapshot tracked across frames, replaced whole when a control moves.
+        presets.startupChangedAt = now; // WAIVER(R2): settle clock for startup autosave, replaced whole with currentStartup.
+        return {};
+    };
+
+    static constexpr auto IsAutosaveDue = [] [[nodiscard]] (const PresetSession& presets, interior::Instant now) noexcept -> bool {
+        static constexpr auto HasSettledChange = [] [[nodiscard]] (interior::Instant current, interior::Instant since) noexcept -> bool {
+            return current.Get() - std::min(current.Get(), since.Get()) >= kSettleMicroseconds;
+        };
+        return presets.savedStartup != presets.currentStartup && HasSettledChange(now, presets.startupChangedAt);
+    };
+
+    static constexpr auto SaveSettled = [](PresetSession& presets, interior::Instant now) noexcept -> Status<Error> {
+        if (!IsAutosaveDue(presets, now))
+            return {};
+        return SaveStartupState(presets.executableDirectory, presets.currentStartup).transform([&presets] {
+            presets.savedStartup = presets.currentStartup; // WAIVER(R2): last persisted startup state on disk, replaced whole after atomic write.
+        });
+    };
+    const interior::StartupState next = SnapshotStartup(reading);
+    return next != presets_.currentStartup ? NoteChanged(presets_, next, now_) : SaveSettled(presets_, now_);
+}
+
+Status<Error> RealEnvironment::FlushedStartup() noexcept
+{
+    const interior::StartupState latest = SnapshotStartup(std::nullopt);
+    presets_.currentStartup = latest; // WAIVER(R2): final session snapshot kept for subsequent sessions and flushed to disk.
+    if (presets_.savedStartup == latest)
+        return {};
+    return SaveStartupState(presets_.executableDirectory, latest).transform([this] {
+        presets_.savedStartup = presets_.currentStartup; // WAIVER(R2): last persisted startup state on disk, replaced whole after atomic write.
+    });
+}
+
+Result<FrameStart, Error> RealEnvironment::Began(const Begun& begun) noexcept
+{
     now_ = begun.input.now; // WAIVER(R2): this frame's clock reading, replaced whole per frame.
     Followed(begun.input.now);
     Reconsidered(begun.input.now);
-    return DrainedRecording(begun.frame.slot).and_then([this, &begun] { return SettledIfRead(begun.reading); }).and_then([this] { return ShowRecording(); }).and_then([this, &begun] {
-        return Accept(Overridden(StoppedIf(begun, AsksToEnd()), comparison_));
-    });
+    RequestModelRebuildIfNeeded(begun.reading);
+    return DrainedRecording(begun.frame.slot)
+        .and_then([this, &begun] { return SettledIfRead(begun.reading); })
+        .and_then([this, &begun] { return AutosavedStartup(begun.reading); })
+        .and_then([this] { return ShowRecording(); })
+        .and_then([this, &begun] { return Accept(PreparedForFrame(begun, AsksToEnd(), comparison_)); });
 }
 
 Result<FrameStart, Error> RealEnvironment::BeginFrame(const interior::FrameState& state) noexcept
@@ -469,34 +774,22 @@ Result<FrameStart, Error> RealEnvironment::BeginFrame(const interior::FrameState
                     return AcquireFrames(gpu.capture, number);
                 };
 
-                static constexpr auto ReadingOf = [] [[nodiscard]] (const ControlPanel* panel, const WindowEvents& events, const std::optional<interior::Fraction>& drag,
-                                                                    const interior::FrameState& state) noexcept -> std::optional<PanelReading> {
-                    static constexpr auto SteerPanel = [](const ControlPanel& panel, const WindowEvents& events, const std::optional<interior::Fraction>& drag,
-                                                          const interior::FrameState& state) noexcept -> void {
-                        static constexpr auto SteerDisplay = [](const ControlPanel& panel, const WindowEvents& events, const interior::FrameState& state) noexcept -> void {
-                            // The panel is the one place a setting lives while it runs, so the hotkeys and the divider drag move its
-                            // controls first and are then read back out of it. Without a panel they go straight into the frame.
-                            static constexpr auto TogglesTheView = [] [[nodiscard]] (const WindowEvents& events) noexcept -> bool { return events.toggleOriginal || events.toggleSplit; };
-                            if (TogglesTheView(events))
-                                ApplyDisplay(panel, interior::NextDisplay(state.display, events.toggleOriginal, events.toggleSplit));
-                        };
-                        SteerDisplay(panel, events, state);
-                        if (drag.has_value())
-                            ApplySplit(panel, *drag);
-                    };
-                    if (panel == nullptr)
-                        return std::nullopt;
-                    SteerPanel(*panel, events, drag, state);
-                    return ReadControlPanel(*panel, state.controls);
+                static constexpr auto ReadingOf = [] [[nodiscard]] (const Surroundings& s, const PresetHotkeyEvents& hotkeys,
+                                                                    const interior::FrameState& state) noexcept -> Result<std::optional<PanelReading>, Error> {
+                    if (s.panel == nullptr)
+                        return HeadlessPresetReading(s.plan, s.console, s.presets, hotkeys, state, s.surface);
+                    return SyncedWithPanelPresets(s.window, *s.panel, s.console, s.presets, hotkeys, ReadControlPanel(*s.panel, state.controls)).transform([](const PanelReading& reading) {
+                        return std::optional<PanelReading>{ reading };
+                    });
                 };
 
                 static constexpr auto PanelWasClosed = [] [[nodiscard]] (const ControlPanel* panel) noexcept -> bool { return panel != nullptr && IsPanelClosed(*panel); };
-                const std::optional<interior::Fraction> drag = SplitRequest(s.window);
-                const std::optional<PanelReading> reading = ReadingOf(s.panel, events, drag, state);
-                return AcquiredUnlessHeld(gpu, state.number, held).and_then([&](bool fresh) {
-                    return Now().and_then([&](interior::Instant now) {
-                        return CurrentBackBuffer(gpu.presenter).transform([&](interior::BackBufferIndex index) {
-                            return Prepared{ fresh, index, unmatched, now, drag, reading, PanelWasClosed(s.panel) };
+                return ReadingOf(s, events.presetHotkeys, state).and_then([&](const std::optional<PanelReading>& reading) {
+                    return AcquiredUnlessHeld(gpu, state.number, held).and_then([&](bool fresh) {
+                        return Now().and_then([&](interior::Instant now) {
+                            return CurrentBackBuffer(gpu.presenter).transform([&](interior::BackBufferIndex index) {
+                                return Prepared{ fresh, index, unmatched, now, reading, PanelWasClosed(s.panel) };
+                            });
                         });
                     });
                 });
@@ -514,10 +807,10 @@ Result<FrameStart, Error> RealEnvironment::BeginFrame(const interior::FrameState
                 return reading->display;
             };
 
-            static constexpr auto SplitFrom = [] [[nodiscard]] (const Prepared& p) noexcept -> std::optional<interior::Fraction> {
-                if (!p.reading.has_value())
-                    return p.splitRequest;
-                return p.reading->split;
+            static constexpr auto SplitFrom = [] [[nodiscard]] (const std::optional<PanelReading>& reading) noexcept -> std::optional<interior::Fraction> {
+                if (!reading.has_value())
+                    return std::nullopt;
+                return reading->split;
             };
 
             static constexpr auto ControlsFrom = [] [[nodiscard]] (const std::optional<PanelReading>& reading) noexcept -> std::optional<interior::LiveSettings> {
@@ -529,9 +822,7 @@ Result<FrameStart, Error> RealEnvironment::BeginFrame(const interior::FrameState
             // Asking for a new session ends this one, which is what starts the new one: the command line the panel
             // describes is read and launched once the loop has stopped and the device is idle.
             static constexpr auto AsksToStop = [] [[nodiscard]] (const WindowEvents& events, const Prepared& p) noexcept -> bool { return events.quit || p.panelClosed; };
-            return interior::FrameInput{
-                p.fresh, p.backBuffer, p.unmatched, p.now, events.toggleOriginal, events.toggleSplit, SplitFrom(p), DisplayFrom(p.reading), ControlsFrom(p.reading), AsksToStop(events, p)
-            };
+            return interior::FrameInput{ p.fresh, p.backBuffer, p.unmatched, p.now, SplitFrom(p.reading), DisplayFrom(p.reading), ControlsFrom(p.reading), AsksToStop(events, p) };
         };
 
         static constexpr auto ContextOf = [] [[nodiscard]] (const interior::FrameState& state, interior::FrameSlot slot, interior::FenceValue fence) noexcept -> FrameContext {
@@ -542,7 +833,9 @@ Result<FrameStart, Error> RealEnvironment::BeginFrame(const interior::FrameState
             return Prepare(gpu, s, events, finestPixels, state, slot, held).transform([&](const Prepared& p) { return Begun{ ContextOf(state, slot, fence), InputOf(events, p), p.reading }; });
         });
     };
-    return Begin(gpu_, Surroundings{ window_, panel_ }, finestPixels_, frame_.fence, state, comparison_.has_value()).and_then([this](const Begun& begun) { return Began(begun); });
+    return Begin(gpu_, Surroundings{ plan_, window_, panel_, presets_, console_, applied_.surface }, finestPixels_, frame_.fence, state, comparison_.has_value()).and_then([this](const Begun& begun) {
+        return Began(begun);
+    });
 }
 
 Result<FrameStart, Error> RealEnvironment::Accept(const Begun& begun) noexcept
@@ -626,6 +919,7 @@ Status<Error> RealEnvironment::Resurfaced(const interior::SurfaceSettings& surfa
     };
     if (surface == applied_.surface)
         return {};
+    console_ = Console{ surface.logLevel, console_.mirror, console_.attached }; // WAIVER(R2): minimum log level follows surface settings, replaced whole.
     // WAIVER(R2): what has been applied, replaced whole.
     applied_ = EnvironmentSettings{ surface, applied_.captureCursor, applied_.followed, applied_.asksToBeLeftOut, applied_.outsideTheSource, applied_.source };
     return ApplySurface(gpu_, window_, applied_);
@@ -785,7 +1079,9 @@ Status<Error> RealEnvironment::StoppedRecording() noexcept
 
 Status<Error> RealEnvironment::Finished() noexcept
 {
-    return StoppedRecording().and_then([this] { return EndedComparison("comparison capture ended with the session"); }).and_then([this] { return writer_->Drain(); });
+    return StoppedRecording().and_then([this] { return EndedComparison("comparison capture ended with the session"); }).and_then([this] { return writer_->Drain(); }).and_then([this] {
+        return FlushedStartup();
+    });
 }
 
 Status<Error> RealEnvironment::DrainedRecording(interior::FrameSlot slot) noexcept
@@ -914,7 +1210,8 @@ Error RealEnvironment::FromPlanError(interior::PlanFrameError error) noexcept
 }
 
 Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice device, std::optional<NgxRuntime> runtime, const SessionPlan& plan, const interior::Geometry& geometry, OutputWindow window,
-                                                 const ControlPanel* panel, const EnvironmentSettings& settings, const interior::Options& options, const Console& console) noexcept
+                                                 const ControlPanel* panel, PresetSession& presets, const EnvironmentSettings& settings, const interior::Options& options,
+                                                 const Console& console) noexcept
 {
     static constexpr auto FromPyramid = [] [[nodiscard]] (interior::PyramidError error) noexcept -> Error { return Error{ ApiCall::PlanSession, static_cast<std::uint32_t>(error) }; };
 
@@ -1160,8 +1457,8 @@ Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice devic
         });
     };
 
-    static constexpr auto Assembled = [] [[nodiscard]] (HeldFiles held, Ready r, const SessionPlan& plan, OutputWindow window, const ControlPanel* panel, const Console& console,
-                                                        const EnvironmentSettings& settings, const interior::Options& options,
+    static constexpr auto Assembled = [] [[nodiscard]] (HeldFiles held, Ready r, const SessionPlan& plan, OutputWindow window, const ControlPanel* panel, PresetSession& presets,
+                                                        const Console& console, const EnvironmentSettings& settings, const interior::Options& options,
                                                         const interior::LevelExtents& extents) noexcept -> Result<RealEnvironment, Error> {
         static constexpr auto FinestPixels = [] [[nodiscard]] (const SessionPlan& plan, const interior::LevelExtents& extents) noexcept -> Result<std::uint32_t, Error> {
             static constexpr auto FromArithmetic = [] [[nodiscard]] (infra::ArithmeticError error) noexcept -> Error {
@@ -1170,9 +1467,19 @@ Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice devic
             const Extent finest = extents.At(plan.finestLevel.Get());
             return infra::CheckedMul(finest.width.Get(), finest.height.Get()).transform_error(FromArithmetic);
         };
+
+        static constexpr auto InitialSync = [] [[nodiscard]] (const OutputWindow& window, const ControlPanel* panel, const Console& console, PresetSession& presets) noexcept -> Status<Error> {
+            return SyncSessionHotkeys(window, console, presets, true).transform([&] {
+                if (panel != nullptr)
+                    ApplyPresetStatuses(*panel, presets.state, presets.keys);
+            });
+        };
         return FinestPixels(plan, extents).and_then([&](std::uint32_t finest) {
-            return Now().transform(
-                [&](interior::Instant start) { return RealEnvironment(std::move(held), std::move(r.gpu), plan, std::move(window), panel, console, settings, options, finest, r.fence, start); });
+            return Now().and_then([&](interior::Instant start) {
+                return InitialSync(window, panel, console, presets).transform([&] {
+                    return RealEnvironment(std::move(held), std::move(r.gpu), plan, std::move(window), panel, presets, console, settings, options, finest, r.fence, start);
+                });
+            });
         });
     };
 
@@ -1192,7 +1499,7 @@ Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice devic
         return AssembledGpu(std::move(device), plan, geometry, window.handle.get(), settings, extents, Asked(ours, settings.asksToBeLeftOut))
             .and_then([&](Gpu gpu) { return Uncovered(gpu, settings, Present(ours)).transform([&] { return std::move(gpu); }); })
             .and_then([&](Gpu gpu) { return Started(std::move(gpu), std::move(runtime), plan); })
-            .and_then([&](Ready r) { return Assembled(std::move(held), std::move(r), plan, std::move(window), panel, console, settings, options, extents); });
+            .and_then([&](Ready r) { return Assembled(std::move(held), std::move(r), plan, std::move(window), panel, presets, console, settings, options, extents); });
     });
 }
 

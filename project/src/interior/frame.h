@@ -184,8 +184,6 @@ struct FrameInput
     BackBufferIndex backBuffer;
     std::optional<Fraction> unmatched;
     Instant now;
-    bool toggleOriginal;
-    bool toggleSplit;
     std::optional<Fraction> splitRequest;
     std::optional<DisplayMode> displayRequest;
     std::optional<LiveSettings> controlRequest;
@@ -207,10 +205,11 @@ constexpr std::uint32_t kStatsBytes = 256;
 constexpr std::uint64_t kPauseResetMicroseconds = 1000000;
 
 [[nodiscard]] StateTable InitialStates() noexcept;
+[[nodiscard]] FrameState InitialFrameStateWithSplit(const SessionPlan& plan, Fraction split) noexcept;
 [[nodiscard]] FrameState InitialFrameState(const SessionPlan& plan) noexcept;
 [[nodiscard]] FrameSlot SlotOfFrame(FrameNumber number) noexcept;
 [[nodiscard]] Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const FrameState& state, const FrameInput& input) noexcept;
-[[nodiscard]] DisplayMode NextDisplay(DisplayMode current, bool toggleOriginal, bool toggleSplit) noexcept;
+[[nodiscard]] DisplayMode NextDisplay(DisplayMode current, const std::optional<DisplayMode>& request) noexcept;
 [[nodiscard]] Fraction NextSplit(Fraction current, const std::optional<Fraction>& request) noexcept;
 [[nodiscard]] LiveSettings NextControls(const LiveSettings& current, const std::optional<LiveSettings>& request) noexcept;
 [[nodiscard]] bool IsLongPause(const FrameState& state, Instant now) noexcept;

@@ -19,7 +19,7 @@ using infra::Status;
 
 [[nodiscard]] Result<Texture, Error> Verified(const Com<ID3D12Resource>& resource, const TextureRequest& r) noexcept
 {
-    static constexpr auto MatchesRequest = [] [[nodiscard]] (ID3D12Resource * resource, const TextureRequest& r) noexcept -> bool {
+    static constexpr auto MatchesRequest = [] [[nodiscard]] (ID3D12Resource* resource, const TextureRequest& r) noexcept -> bool {
         static constexpr auto HasExtent = [] [[nodiscard]] (const D3D12_RESOURCE_DESC& actual, const interior::Extent& extent) noexcept -> bool {
             return actual.Width == extent.width.Get() && actual.Height == extent.height.Get();
         };
@@ -71,7 +71,7 @@ Result<Com<ID3D12Resource>, Error> CreateBuffer(const GpuDevice& gpu, interior::
 
 Status<Error> WriteZeros(ID3D12Resource* upload, interior::ByteCount bytes) noexcept
 {
-    static constexpr auto FillAndVerify = [] [[nodiscard]] (ID3D12Resource * upload, void* mapped, std::size_t bytes) noexcept -> Status<Error> {
+    static constexpr auto FillAndVerify = [] [[nodiscard]] (ID3D12Resource* upload, void* mapped, std::size_t bytes) noexcept -> Status<Error> {
         static constexpr auto IsAllZero = [] [[nodiscard]] (const void* memory, std::size_t bytes) noexcept -> bool {
             const auto* p = static_cast<const unsigned char*>(memory);
             return std::all_of(p, p + bytes, [](unsigned char c) { return c == 0; });
@@ -90,7 +90,7 @@ Status<Error> WriteZeros(ID3D12Resource* upload, interior::ByteCount bytes) noex
 
 Result<std::uint32_t, Error> ReadFirstUInt(ID3D12Resource* readback) noexcept
 {
-    static constexpr auto CopiedThenUnmapped = [] [[nodiscard]] (ID3D12Resource * readback, const void* mapped) noexcept -> std::uint32_t {
+    static constexpr auto CopiedThenUnmapped = [] [[nodiscard]] (ID3D12Resource* readback, const void* mapped) noexcept -> std::uint32_t {
         std::uint32_t value = 0;
         std::memcpy(&value, mapped, sizeof(value));
         const D3D12_RANGE noWrite{ 0, 0 };

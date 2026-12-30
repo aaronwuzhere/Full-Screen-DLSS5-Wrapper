@@ -87,6 +87,7 @@ add_library(dscreen_core STATIC
   src/interior/ngx_params.cpp
   src/interior/capture_name.cpp
   src/interior/sweep.cpp
+  src/interior/presets.cpp
   src/effects/sim/sim.cpp)
 target_link_libraries(dscreen_core PUBLIC dscreen_flags dscreen_trace PRIVATE dscreen_trace_flags)
 
@@ -115,7 +116,8 @@ add_executable(dscreen_tests
   tests/frame_test.cpp
   tests/simulation_test.cpp
   tests/capture_name_test.cpp
-  tests/sweep_test.cpp)
+  tests/sweep_test.cpp
+  tests/presets_test.cpp)
 target_link_libraries(dscreen_tests PRIVATE dscreen_core dscreen_trace_flags dscreen_stack)
 add_test(NAME properties_seed_1000 COMMAND dscreen_tests 1000)
 add_test(NAME properties_seed_2000 COMMAND dscreen_tests 2000)

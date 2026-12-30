@@ -1,12 +1,14 @@
 // WAIVER(R31): the composition root wires the real effect layer to the pure core; nothing else lives here.
 #include "app/session.h"
 #include "effects/real/capture.h"
+#include "effects/real/clock.h"
 #include "effects/real/console.h"
 #include "effects/real/device.h"
 #include "effects/real/environment.h"
 #include "effects/real/exclusion.h"
 #include "effects/real/ngx.h"
 #include "effects/real/panel.h"
+#include "effects/real/preset_store.h"
 #include "effects/real/trust.h"
 #include "effects/real/window.h"
 #include "global_common.h"
@@ -18,6 +20,7 @@
 #include "interior/monitors.h"
 #include "interior/options.h"
 #include "interior/plan.h"
+#include "interior/presets.h"
 
 #include <shellapi.h>
 
@@ -66,9 +69,14 @@ struct Arguments
     std::size_t count;
 };
 
+[[nodiscard]] std::span<const std::wstring_view> ViewsOf(const Arguments& a) noexcept
+{
+    return std::span<const std::wstring_view>(a.views.data(), a.count);
+}
+
 [[nodiscard]] Result<Arguments, Error> Collected(ArgumentBlock block, int argc) noexcept
 {
-    static constexpr auto ArgumentAt = [] [[nodiscard]] (wchar_t * *argv, std::size_t count, std::size_t index) noexcept -> std::wstring_view {
+    static constexpr auto ArgumentAt = [] [[nodiscard]] (wchar_t** argv, std::size_t count, std::size_t index) noexcept -> std::wstring_view {
         if (index >= count)
             return std::wstring_view{};
         return std::wstring_view(argv[index + 1]);
@@ -221,7 +229,8 @@ using Caption = real::ChoiceText;
     return b.geometry.source.At(0).handle;
 }
 
-[[nodiscard]] Result<real::RealEnvironment, Error> Environment(const Console& console, const Base& b, Devices d, const SessionPlan& plan, const real::ControlPanel* panel) noexcept
+[[nodiscard]] Result<real::RealEnvironment, Error> Environment(const Console& console, const Base& b, Devices d, const SessionPlan& plan, const real::ControlPanel* panel,
+                                                               real::PresetSession& presets) noexcept
 {
     static constexpr auto CreatedWindow = [] [[nodiscard]] (const Console& console, const Base& b) noexcept -> Result<real::OutputWindow, Error> {
         static constexpr auto WarnFeedback = [] [[nodiscard]] (const Console& console, const Options& o, const Geometry& g) noexcept -> Status<Error> {
@@ -236,9 +245,7 @@ using Caption = real::ChoiceText;
             // window instead, so a window raised in front of the one being worked on covers the overlay too.
             return real::WindowSettings{ .topmost = o.window.IsEmpty(), .clickThrough = o.clickThrough, .excludeFromCapture = o.displayAffinity, .redirectionBitmap = o.redirectionBitmap };
         };
-        return WarnFeedback(console, b.options, b.geometry)
-            .and_then([&] { return real::CreateOutputWindow(b.geometry.targetRect, WindowSettingsOf(b.options)); })
-            .and_then([](real::OutputWindow window) { return real::RegisterHotkeys(window).transform([&window] { return std::move(window); }); });
+        return WarnFeedback(console, b.options, b.geometry).and_then([&] { return real::CreateOutputWindow(b.geometry.targetRect, WindowSettingsOf(b.options)); });
     };
 
     static constexpr auto SettingsOf = [] [[nodiscard]] (const Base& b, const SessionPlan& plan) noexcept -> real::EnvironmentSettings {
@@ -252,7 +259,7 @@ using Caption = real::ChoiceText;
                                           .source = b.geometry.sourceRect };
     };
     return CreatedWindow(console, b).and_then([&](real::OutputWindow window) {
-        return real::CreateEnvironment(std::move(d.held), std::move(d.device), std::move(d.runtime), plan, b.geometry, std::move(window), panel, SettingsOf(b, plan), b.options, console);
+        return real::CreateEnvironment(std::move(d.held), std::move(d.device), std::move(d.runtime), plan, b.geometry, std::move(window), panel, presets, SettingsOf(b, plan), b.options, console);
     });
 }
 
@@ -265,10 +272,11 @@ using Caption = real::ChoiceText;
 }
 
 // The panel belongs to the operator rather than to any one session, so it is made once and kept while
-// sessions are torn down and built again underneath it. Its place on screen, its page and its notice stay.
+// sessions are torn down and built again underneath it. Its place on screen, its page, its notice and saved presets stay.
 struct PanelHolder
 {
     std::optional<real::ControlPanel> panel;
+    real::PresetSession presets;
 };
 
 [[nodiscard]] const real::ControlPanel* Borrowed(const PanelHolder& held) noexcept
@@ -618,7 +626,7 @@ struct Ended
             return Log(console, LogLevel::Info, line.Get()).and_then([&] { return LogTuningIf(console, p); });
         };
 
-        static constexpr auto FindingsFor = [] [[nodiscard]] (const Base& b, const Devices& d) noexcept -> real::PanelFindings {
+        static constexpr auto FindingsFor = [] [[nodiscard]] (const Base& b, const Devices& d, const interior::PresetSettings& startup) noexcept -> real::PanelFindings {
             static constexpr auto ListsFor = [] [[nodiscard]] (const Base& b, const real::AdapterList& adapters, std::uint32_t presets) noexcept -> real::PanelLists {
                 static constexpr auto WithMonitors = [] [[nodiscard]] (real::PanelList list, const interior::MonitorList& monitors) noexcept -> real::PanelList {
                     static constexpr auto MonitorCaption = [] [[nodiscard]] (std::size_t index, const interior::MonitorInfo& m) noexcept -> Caption {
@@ -672,22 +680,40 @@ struct Ended
                                         .superResolution = OffersSuperResolution(d),
                                         .opticalFlow = kHasOpticalFlow,
                                         .modelAsNamed = ModelAsNamed(d),
-                                        .captureFolder = interior::DefaultCaptureFolder(b.executableDirectory),
+                                        .split = startup.split,
+                                        .captureFolder = startup.captureFolder,
+                                        .captureAllParameters = startup.captureAllParameters,
+                                        .captureCursor = startup.captureCursor,
+                                        .sweeps = startup.sweeps,
                                         .window = FollowedWindow(b) };
         };
 
         static constexpr auto HeldPanel = [] [[nodiscard]] (const Base& b, const SessionPlan& plan, const real::PanelFindings& findings,
                                                             PanelHolder& held) noexcept -> Result<const real::ControlPanel*, Error> {
-            static constexpr auto AlreadyAnswered = [] [[nodiscard]] (const Base& b, const PanelHolder& held) noexcept -> bool { return held.panel.has_value() || !b.options.gui; };
+            static constexpr auto SeedHeadlessLive = [](const SessionPlan& p, real::PresetSession& presets) noexcept -> void {
+                const interior::LiveSettings live = interior::StartingLive(p);
+                const interior::SurfaceSettings surf{ presets.currentStartup.settings.cursor, presets.currentStartup.settings.captureBorder, false, false, presets.currentStartup.settings.logLevel };
+                const interior::PresetSettings next =
+                    interior::UpdatedLivePreset(presets.currentStartup.settings, live, presets.currentStartup.settings.display, presets.currentStartup.settings.split, surf);
+                presets.currentStartup = interior::StartupState{ next, interior::ReconcilePresetActive(presets.state, live).active }; // WAIVER(R2): headless sessions take planned motion scales.
+            };
+
+            static constexpr auto HeadlessOrExisting = [] [[nodiscard]] (const Base& b, const SessionPlan& p, PanelHolder& h) noexcept -> const real::ControlPanel* {
+                if (!b.options.gui)
+                    SeedHeadlessLive(p, h.presets);
+                return Borrowed(h);
+            };
+            static constexpr auto AlreadyAnswered = [] [[nodiscard]] (const Base& b, const PanelHolder& h) noexcept -> bool { return h.panel.has_value() || !b.options.gui; };
             if (AlreadyAnswered(b, held))
-                return Borrowed(held);
+                return HeadlessOrExisting(b, plan, held);
             return real::CreateControlPanel(b.options, interior::StartingLive(plan), plan.initialDisplay, findings).transform([&held](real::ControlPanel made) {
                 held.panel = std::move(made);
                 return &*held.panel;
             });
         };
 
-        static constexpr auto Drive = [] [[nodiscard]] (const Console& console, const Base& b, const SessionPlan& plan, real::RealEnvironment& env) noexcept -> Result<Ended, Error> {
+        static constexpr auto Drive = [] [[nodiscard]] (const Console& console, const Base& b, const SessionPlan& plan, interior::Fraction split,
+                                                        real::RealEnvironment& env) noexcept -> Result<Ended, Error> {
             // Nothing of ours can reach a capture of somewhere our windows are not, so neither way is needed there.
             static constexpr auto LogExclusion = [] [[nodiscard]] (const Console& console, const Base& b, bool excluding) noexcept -> Status<Error> {
                 // Which of the two ways our own windows are being kept out of our own capture, since one of them also
@@ -703,20 +729,22 @@ struct Ended
             };
             real::ShowOutputWindow(env.Window());
             return LogExclusion(console, b, env.Devices().capture.excludesOurWindows)
-                .and_then([&] { return Log(console, LogLevel::Info, "Running. Hotkeys: Ctrl+Alt+Shift+O original/processed, Ctrl+Alt+Shift+C split view, Ctrl+Alt+Shift+Q quit"); })
-                .and_then([&] { return Settled(env, app::RunSession<real::RealEnvironment, Error>(env, plan, interior::InitialFrameState(plan), kFrameLimit)); })
+                .and_then([&] { return Log(console, LogLevel::Info, "Running. Hotkeys: F1-F12 saved presets"); })
+                .and_then([&] { return Settled(env, app::RunSession<real::RealEnvironment, Error>(env, plan, interior::InitialFrameStateWithSplit(plan, split), kFrameLimit)); })
                 .and_then([&](interior::FrameNumber frames) { return env.Finished().transform([frames] { return frames; }); })
                 .transform([&](interior::FrameNumber frames) { return Ended{ .frames = frames, .again = env.Restart(b.options), .resized = env.Resized(), .abandoned = env.Abandoned() }; });
         };
-        const real::PanelFindings findings = FindingsFor(b, d);
-        return LogPlan(console, plan).and_then([&] { return HeldPanel(b, plan, findings, held); }).and_then([&](const real::ControlPanel* panel) {
-            return Environment(console, b, std::move(d), plan, panel).and_then([&](real::RealEnvironment env) { return Drive(console, b, plan, env); });
+        return LogPlan(console, plan).and_then([&] { return HeldPanel(b, plan, FindingsFor(b, d, held.presets.currentStartup.settings), held); }).and_then([&](const real::ControlPanel* panel) {
+            return Environment(console, b, std::move(d), plan, panel, held.presets).and_then([&](real::RealEnvironment env) {
+                return Drive(console, b, plan, held.presets.currentStartup.settings.split, env);
+            });
         });
     };
-    return ResolveBase(console, options).and_then([&](const Base& found) {
-        return CreateDevices(console, found).and_then([&](Devices d) {
+    const Console sessionConsole{ options.logLevel, console.mirror, console.attached };
+    return ResolveBase(sessionConsole, options).and_then([&](const Base& found) {
+        return CreateDevices(sessionConsole, found).and_then([&](Devices d) {
             const Base b = Offered(found, d);
-            return Planned(console, b, d).and_then([&](const SessionPlan& plan) { return Staged(console, b, std::move(d), plan, held); });
+            return Planned(sessionConsole, b, d).and_then([&](const SessionPlan& plan) { return Staged(sessionConsole, b, std::move(d), plan, held); });
         });
     });
 }
@@ -797,14 +825,64 @@ constexpr std::string_view kWindowGoneText = "The window could not be captured, 
     return Continued(console, c, *now, held);
 }
 
-[[nodiscard]] int Dispatch(const Result<Options, interior::OptionsError>& parsed) noexcept
+struct StartupBundle
+{
+    Options options;
+    real::PresetSession presets;
+};
+
+[[nodiscard]] Result<StartupBundle, Error> LoadStartupBundle(std::span<const std::wstring_view> rawArgs) noexcept
+{
+    static constexpr auto AssembleBundle = [] [[nodiscard]] (const interior::DirectoryPath& directory, const interior::PresetBank& bank, const std::optional<interior::StartupState>& loaded,
+                                                             interior::Instant now, std::span<const std::wstring_view> args) noexcept -> Result<StartupBundle, Error> {
+        static constexpr auto BaseOptionsOf = [] [[nodiscard]] (const std::optional<interior::StartupState>& saved) noexcept -> Options {
+            if (!saved.has_value())
+                return interior::DefaultOptions();
+            return interior::ApplyPresetToOptions(interior::DefaultOptions(), saved->settings);
+        };
+
+        static constexpr auto BaselinePresetOf = [] [[nodiscard]] (const interior::DirectoryPath& dir, const std::optional<interior::StartupState>& saved) noexcept -> interior::PresetSettings {
+            if (!saved.has_value())
+                return interior::DefaultPresetSettings(interior::DefaultCaptureFolder(dir));
+            return saved->settings;
+        };
+
+        static constexpr auto ReconciledState = [] [[nodiscard]] (const interior::PresetBank& slots, const std::optional<interior::StartupState>& saved,
+                                                                  const interior::PresetSettings& effective) noexcept -> interior::PresetState {
+            static constexpr auto PreservesActive = [] [[nodiscard]] (const std::optional<interior::StartupState>& s, const interior::PresetSettings& eff) noexcept -> bool {
+                return s.has_value() && s->settings == eff;
+            };
+            const std::optional<interior::PresetSlot> candidate = PreservesActive(saved, effective) ? saved->active : std::optional<interior::PresetSlot>{};
+            return interior::ReconcilePresetActive(interior::PresetState{ slots, candidate }, effective.live);
+        };
+        const interior::PresetSettings baseline = BaselinePresetOf(directory, loaded);
+        return interior::ParseOptionsFrom(args, BaseOptionsOf(loaded))
+            .transform_error([](const interior::OptionsError&) { return Error{ real::ApiCall::CommandLineToArgvW, 1 }; })
+            .transform([&](const Options& effectiveOptions) {
+                const interior::PresetSettings effectivePreset = interior::OverlayOptionsOnPreset(baseline, effectiveOptions);
+                const interior::PresetState state = ReconciledState(bank, loaded, effectivePreset);
+                const interior::StartupState current{ .settings = effectivePreset, .active = state.active };
+                return StartupBundle{ effectiveOptions,
+                                      real::PresetSession{ directory, state, interior::PresetKeyStates{}, std::array<bool, interior::kPresetSlotCount>{}, effectivePreset.sr, current, loaded, now } };
+            });
+    };
+    return ExecutableDirectory().and_then([rawArgs](const interior::DirectoryPath& directory) {
+        return real::LoadPresetBank(directory).and_then([&directory, rawArgs](const interior::PresetBank& bank) {
+            return real::LoadStartupState(directory).and_then([&directory, &bank, rawArgs](const std::optional<interior::StartupState>& loaded) {
+                return real::Now().and_then([&directory, &bank, &loaded, rawArgs](interior::Instant now) { return AssembleBundle(directory, bank, loaded, now, rawArgs); });
+            });
+        });
+    });
+}
+
+[[nodiscard]] int Dispatch(const Result<Options, interior::OptionsError>& parsed, std::span<const std::wstring_view> rawArgs) noexcept
 {
     static constexpr auto UsageFailure = [] [[nodiscard]] (const interior::OptionsError& error) noexcept -> int {
         const Line line = infra::Formatted<kLineCapacity>("argument {}: {}\n", error.argument.Get(), interior::Describe(error.kind));
         return real::WriteText(stderr, interior::UsageText()).and_then([&line] { return real::WriteText(stderr, line.Get()); }).transform([] { return kExitUsage; }).value_or(kExitUsage);
     };
 
-    static constexpr auto Serve = [] [[nodiscard]] (const Options& options) noexcept -> int {
+    static constexpr auto Serve = [] [[nodiscard]] (const Options& cliOptions, std::span<const std::wstring_view> rawArgs) noexcept -> int {
         static constexpr auto PrintUsage = [] [[nodiscard]] () noexcept -> int { return real::WriteText(stdout, interior::UsageText()).transform([] { return kExitOk; }).value_or(kExitFailure); };
 
         // Printing to a console the operator does not have helps nobody, so these two ask for one.
@@ -812,7 +890,7 @@ constexpr std::string_view kWindowGoneText = "The window could not be captured, 
             return real::OpenConsole(options.logLevel, options.logFile, interior::ConsoleMode::On);
         };
 
-        static constexpr auto ServeOrRun = [] [[nodiscard]] (const Options& options) noexcept -> int {
+        static constexpr auto ServeOrRun = [] [[nodiscard]] (const Options& cliOptions, std::span<const std::wstring_view> rawArgs) noexcept -> int {
             static constexpr auto ExitCodeOf = [] [[nodiscard]] (const Result<int, Error>& result) noexcept -> int {
                 if (!result.has_value())
                     return ReportEarly(result.error());
@@ -833,8 +911,8 @@ constexpr std::string_view kWindowGoneText = "The window could not be captured, 
                 return real::SetDpiAwareness().and_then(real::EnumerateMonitors).and_then(PrintMonitors).transform([] { return kExitOk; });
             };
 
-            static constexpr auto RunWithConsole = [] [[nodiscard]] (const Options& options) noexcept -> int {
-                static constexpr auto Run = [] [[nodiscard]] (const Console& console, const Options& options) noexcept -> Result<interior::FrameNumber, Error> {
+            static constexpr auto RunWithConsole = [] [[nodiscard]] (std::span<const std::wstring_view> rawArgs) noexcept -> int {
+                static constexpr auto Run = [] [[nodiscard]] (const Console& console, const StartupBundle& bundle) noexcept -> Result<interior::FrameNumber, Error> {
                     // Settled once for the whole program: how the process reads the display's scaling, and which apartment it
                     // has. Asking for the scaling twice is refused outright, with an access denied that is nothing of the sort.
                     static constexpr auto PrepareProcess = [] [[nodiscard]] () noexcept -> Status<Error> {
@@ -843,7 +921,8 @@ constexpr std::string_view kWindowGoneText = "The window could not be captured, 
 
                     // A loop rather than one session calling the next, so asking for a hundred of them costs a hundred
                     // sessions and not a hundred stack frames.
-                    static constexpr auto Sessions = [] [[nodiscard]] (const Console& console, const Options& options) noexcept -> Result<interior::FrameNumber, Error> {
+                    static constexpr auto Sessions = [] [[nodiscard]] (const Console& console, const Options& options,
+                                                                       const real::PresetSession& initialPresets) noexcept -> Result<interior::FrameNumber, Error> {
                         // A session built on one window can fail outright because that window went away while it was being
                         // built: nothing can be captured from a window that is closing. The monitor is what is left.
                         static constexpr auto FellWithAWindow = [] [[nodiscard]] (const Cycle& c) noexcept -> bool { return !c.ended.has_value() && !c.wanted.window.IsEmpty(); };
@@ -853,45 +932,64 @@ constexpr std::string_view kWindowGoneText = "The window could not be captured, 
                             return FellWithAWindow(c) || AsksAgainIfEnded(c);
                         };
 
-                        static constexpr auto Next = [] [[nodiscard]] (const Console& console, const Cycle& c, PanelHolder& held) noexcept -> Cycle {
-                            // The window a session was following went away, so the next one is not given one: the source that session
-                            // already carries names the monitor, and that is where the model goes back to.
-                            static constexpr auto WithoutWindow = [] [[nodiscard]] (const Options& o) noexcept -> Options {
-                                Options next = o; // WAIVER(R2): a copy with one answer replaced, read once after it.
-                                next.window = interior::WindowTitle{};
-                                return next;
+                        static constexpr auto Next = [] [[nodiscard]] (const Console& console, const Options& initial, const Cycle& c, PanelHolder& held) noexcept -> Cycle {
+                            static constexpr auto RebuildTarget = [] [[nodiscard]] (const Options& initial, const Options& wanted, const PanelHolder& held, bool clearWindow) noexcept -> Options {
+                                // The window a session was following went away, so the next one is not given one: the source that session
+                                // already carries names the monitor, and that is where the model goes back to.
+                                static constexpr auto WithoutWindowIf = [] [[nodiscard]] (const Options& o, bool clear) noexcept -> Options {
+                                    if (!clear)
+                                        return o;
+                                    Options next = o; // WAIVER(R2): a copy with one answer replaced, read once after it.
+                                    next.window = interior::WindowTitle{};
+                                    return next;
+                                };
+
+                                static constexpr auto HeadlessOptions = [] [[nodiscard]] (const Options& init, const Options& w, const real::PresetSession& presets) noexcept -> Options {
+                                    static constexpr auto WithInitialScales = [] [[nodiscard]] (const Options& o, const Options& start) noexcept -> Options {
+                                        Options scaled = o; // WAIVER(R2): restores initial motion-scale choices when no preset pins them.
+                                        scaled.mvScaleX = start.mvScaleX;
+                                        scaled.mvScaleY = start.mvScaleY;
+                                        return scaled;
+                                    };
+                                    const Options fromPreset = interior::ApplyPresetToOptions(w, presets.currentStartup.settings);
+                                    return presets.state.active.has_value() ? fromPreset : WithInitialScales(fromPreset, init);
+                                };
+
+                                static constexpr auto IsHeadless = [] [[nodiscard]] (const PanelHolder& h) noexcept -> bool { return Borrowed(h) == nullptr; };
+                                const Options base = IsHeadless(held) ? HeadlessOptions(initial, wanted, held.presets) : wanted;
+                                return WithoutWindowIf(base, clearWindow);
                             };
 
                             // A window that changed size asks for the settings it already had: the same window, measured again.
-                            static constexpr auto Finished = [] [[nodiscard]] (const Console& console, const Cycle& c, PanelHolder& held) noexcept -> Cycle {
-                                static constexpr auto WantedNext = [] [[nodiscard]] (const Cycle& c) noexcept -> Options { return c.ended->abandoned ? WithoutWindow(c.wanted) : c.wanted; };
+                            static constexpr auto Finished = [] [[nodiscard]] (const Console& console, const Options& initial, const Cycle& c, PanelHolder& held) noexcept -> Cycle {
                                 if (!c.ended->again.has_value())
-                                    return Again(console, WantedNext(c), held);
+                                    return Again(console, RebuildTarget(initial, c.wanted, held, c.ended->abandoned), held);
                                 return Asked(console, c, held);
                             };
 
                             // The crosshair is emptied along with the session, so what the panel shows and what is being worked on
                             // go on agreeing.
-                            static constexpr auto Retried = [] [[nodiscard]] (const Console& console, const Cycle& c, PanelHolder& held) noexcept -> Cycle {
+                            static constexpr auto Retried = [] [[nodiscard]] (const Console& console, const Options& initial, const Cycle& c, PanelHolder& held) noexcept -> Cycle {
                                 static constexpr auto LetGoOfPickedWindow = [](const PanelHolder& held) noexcept -> void {
                                     if (Borrowed(held) != nullptr)
                                         real::ReleaseWindow(*Borrowed(held));
                                 };
-                                const Options next = WithoutWindow(c.wanted);
+                                const Options next = RebuildTarget(initial, c.wanted, held, true);
+                                const Console sessionConsole{ next.logLevel, console.mirror, console.attached };
                                 LetGoOfPickedWindow(held);
-                                return Cycle{ next, Log(console, LogLevel::Warn, kWindowGoneText).and_then([&] { return RunOnce(console, next, held); }) };
+                                return Cycle{ next, Log(sessionConsole, LogLevel::Warn, kWindowGoneText).and_then([&] { return RunOnce(sessionConsole, next, held); }) };
                             };
                             if (FellWithAWindow(c))
-                                return Retried(console, c, held);
-                            return Finished(console, c, held);
+                                return Retried(console, initial, c, held);
+                            return Finished(console, initial, c, held);
                         };
-                        PanelHolder held{};                                      // WAIVER(R2): the panel outlives the sessions, made once when the first asks for it.
+                        PanelHolder held{ std::nullopt, initialPresets };        // WAIVER(R2): the panel and saved presets outlive individual sessions.
                         Cycle cycle{ options, RunOnce(console, options, held) }; // WAIVER(R2): one session at a time, replaced whole by the next.
                         while (Continues(cycle))                                 // WAIVER(R2): one turn of the loop is one session.
-                            cycle = Next(console, cycle, held);
+                            cycle = Next(console, options, cycle, held);
                         return cycle.ended.transform([](const Ended& e) { return e.frames; });
                     };
-                    return PrepareProcess().and_then([&] { return Sessions(console, options); });
+                    return PrepareProcess().and_then([&] { return Sessions(console, bundle.options, bundle.presets); });
                 };
 
                 static constexpr auto Finish = [] [[nodiscard]] (const Console& console, const Result<interior::FrameNumber, Error>& result) noexcept -> int {
@@ -905,23 +1003,28 @@ constexpr std::string_view kWindowGoneText = "The window could not be captured, 
                         return Failed(console, result.error());
                     return Log(console, LogLevel::Info, infra::Formatted<kLineCapacity>("Stopped after {} frames", result->Get()).Get()).transform([] { return kExitOk; }).value_or(kExitFailure);
                 };
-                const Result<Console, Error> console = real::OpenConsole(options.logLevel, options.logFile, options.console);
-                if (!console.has_value())
-                    return ReportEarly(console.error());
-                real::NoteExclusionsTo(options.exclusionLog);
-                return Finish(*console, Run(*console, options));
+
+                static constexpr auto OpenAndRun = [] [[nodiscard]] (const StartupBundle& bundle) noexcept -> int {
+                    const Result<Console, Error> console = real::OpenConsole(bundle.options.logLevel, bundle.options.logFile, bundle.options.console);
+                    if (!console.has_value())
+                        return ReportEarly(console.error());
+                    real::NoteExclusionsTo(bundle.options.exclusionLog);
+                    return Finish(*console, Run(*console, bundle));
+                };
+                const Result<StartupBundle, Error> bundle = LoadStartupBundle(rawArgs);
+                return bundle.has_value() ? OpenAndRun(*bundle) : ReportEarly(bundle.error());
             };
-            if (!options.listMonitors)
-                return RunWithConsole(options);
-            return ConsoleForReading(options).transform([](const Console&) { return ExitCodeOf(ListMonitors()); }).value_or(kExitFailure);
+            if (!cliOptions.listMonitors)
+                return RunWithConsole(rawArgs);
+            return ConsoleForReading(cliOptions).transform([](const Console&) { return ExitCodeOf(ListMonitors()); }).value_or(kExitFailure);
         };
-        if (!options.showHelp)
-            return ServeOrRun(options);
-        return ConsoleForReading(options).transform([](const Console&) { return PrintUsage(); }).value_or(kExitFailure);
+        if (!cliOptions.showHelp)
+            return ServeOrRun(cliOptions, rawArgs);
+        return ConsoleForReading(cliOptions).transform([](const Console&) { return PrintUsage(); }).value_or(kExitFailure);
     };
     if (!parsed.has_value())
         return UsageFailure(parsed.error());
-    return Serve(*parsed);
+    return Serve(*parsed, rawArgs);
 }
 
 } // namespace
@@ -929,11 +1032,8 @@ constexpr std::string_view kWindowGoneText = "The window could not be captured, 
 int main()
 {
     // Before anything that could load a library: from here on a name found in the system folder is taken from there.
-    const infra::Status<real::Error> loading = real::PreferSystemLibraries();
-    if (!loading.has_value())
-        return ReportEarly(loading.error());
-    const infra::Result<Arguments, real::Error> arguments = ReadArguments();
+    const infra::Result<Arguments, real::Error> arguments = real::PreferSystemLibraries().and_then(ReadArguments);
     if (!arguments.has_value())
         return ReportEarly(arguments.error());
-    return Dispatch(interior::ParseOptions(std::span<const std::wstring_view>(arguments->views.data(), arguments->count)));
+    return Dispatch(interior::ParseOptions(ViewsOf(*arguments)), ViewsOf(*arguments));
 }

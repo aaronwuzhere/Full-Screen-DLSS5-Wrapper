@@ -57,14 +57,14 @@ Result<Presenter, Error> CreatePresenter(const GpuDevice& gpu, HWND window, cons
         return CreateCompositionSwapChain(gpu, extent).and_then([](const Com<IDXGISwapChain1>& made) { return As<IDXGISwapChain3>(made, ApiCall::QueryInterface).and_then(WithLatencyOne); });
     };
 
-    static constexpr auto CreateComposition = [] [[nodiscard]] (HWND window, IDXGISwapChain3 * chain) noexcept -> Result<Composition, Error> {
+    static constexpr auto CreateComposition = [] [[nodiscard]] (HWND window, IDXGISwapChain3* chain) noexcept -> Result<Composition, Error> {
         static constexpr auto CreateCompositionDevice = [] [[nodiscard]] () noexcept -> Result<Com<IDCompositionDevice>, Error> {
             Com<IDCompositionDevice> device;
             const HRESULT hr = ::DCompositionCreateDevice2(nullptr, IID_PPV_ARGS(&device));
             return Check(hr, ApiCall::DCompositionCreateDevice2).transform([&device] { return device; });
         };
 
-        static constexpr auto CreateTarget = [] [[nodiscard]] (IDCompositionDevice * device, HWND window) noexcept -> Result<Com<IDCompositionTarget>, Error> {
+        static constexpr auto CreateTarget = [] [[nodiscard]] (IDCompositionDevice* device, HWND window) noexcept -> Result<Com<IDCompositionTarget>, Error> {
             Com<IDCompositionTarget> target;
             const HRESULT hr = device->CreateTargetForHwnd(window, TRUE, &target);
             return Check(hr, ApiCall::CreateTargetForHwnd).transform([&target] { return target; });
@@ -87,7 +87,7 @@ Result<Presenter, Error> CreatePresenter(const GpuDevice& gpu, HWND window, cons
 
     static constexpr auto Rest = [] [[nodiscard]] (const GpuDevice& gpu, const Composition& composition, const Com<IDXGISwapChain3>& chain,
                                                    const interior::Extent& extent) noexcept -> Result<Presenter, Error> {
-        static constexpr auto WaitableOf = [] [[nodiscard]] (IDXGISwapChain3 * chain) noexcept -> Result<UniqueHandle, Error> {
+        static constexpr auto WaitableOf = [] [[nodiscard]] (IDXGISwapChain3* chain) noexcept -> Result<UniqueHandle, Error> {
             HANDLE handle = chain->GetFrameLatencyWaitableObject();
             if (handle == nullptr)
                 return Fail(Error{ ApiCall::WaitForFrame, 0 });
@@ -96,7 +96,7 @@ Result<Presenter, Error> CreatePresenter(const GpuDevice& gpu, HWND window, cons
 
         static constexpr auto CollectBuffers = [] [[nodiscard]] (const GpuDevice& gpu, IDXGISwapChain3* chain) noexcept -> Result<BackBuffers, Error> {
             static constexpr auto WithBuffer = [] [[nodiscard]] (const BackBuffers& buffers, const GpuDevice& gpu, IDXGISwapChain3* chain, std::uint32_t index) noexcept -> Result<BackBuffers, Error> {
-                static constexpr auto BufferAt = [] [[nodiscard]] (IDXGISwapChain3 * chain, std::uint32_t index) noexcept -> Result<Com<ID3D12Resource>, Error> {
+                static constexpr auto BufferAt = [] [[nodiscard]] (IDXGISwapChain3* chain, std::uint32_t index) noexcept -> Result<Com<ID3D12Resource>, Error> {
                     static constexpr auto NamedBuffer = [] [[nodiscard]] (const Com<ID3D12Resource>& buffer) noexcept -> Result<Com<ID3D12Resource>, Error> {
                         return Check(buffer->SetName(L"Back buffer"), ApiCall::GetBuffer).transform([&buffer] { return buffer; });
                     };

@@ -77,8 +77,8 @@ void ShowMessage(std::string_view text) noexcept
 
 Status<Error> Log(const Console& console, interior::LogLevel level, std::string_view text) noexcept
 {
-    static constexpr auto WriteLine = [] [[nodiscard]] (std::FILE * sink, interior::LogLevel level, std::string_view text) noexcept -> Status<Error> {
-        static constexpr auto Flushed = [] [[nodiscard]] (std::FILE * sink) noexcept -> Status<Error> {
+    static constexpr auto WriteLine = [] [[nodiscard]] (std::FILE* sink, interior::LogLevel level, std::string_view text) noexcept -> Status<Error> {
+        static constexpr auto Flushed = [] [[nodiscard]] (std::FILE* sink) noexcept -> Status<Error> {
             if (std::fflush(sink) != 0)
                 return Fail(Error{ ApiCall::WriteLog, 1 });
             return {};

@@ -43,6 +43,7 @@ constexpr std::uint32_t kMaxSrPreset = 15;
 constexpr std::uint32_t kDescriptorsPerFrame = 512;
 constexpr std::uint32_t kBackBufferCount = 3;
 constexpr std::uint32_t kFrameSlotCount = 2;
+constexpr std::uint32_t kPresetSlotCount = 12;
 constexpr float kMaxScale = 64.0f;
 constexpr float kFloatMax = 3.402823466e+38f;
 
@@ -246,6 +247,13 @@ using FrameSlot = infra::Strong<std::uint32_t, FrameSlotTag>;
 struct FrameSlotTag
 {
     [[nodiscard]] static constexpr Result<FrameSlot, UnitError> Parse(std::uint32_t raw) noexcept;
+};
+
+struct PresetSlotTag;
+using PresetSlot = infra::Strong<std::uint32_t, PresetSlotTag>;
+struct PresetSlotTag
+{
+    [[nodiscard]] static constexpr Result<PresetSlot, UnitError> Parse(std::uint32_t raw) noexcept;
 };
 
 struct SetIndexTag;
@@ -541,6 +549,13 @@ constexpr Result<FrameSlot, UnitError> FrameSlotTag::Parse(std::uint32_t raw) no
     if (raw >= kFrameSlotCount)
         return infra::Fail(UnitError::SlotOutOfRange);
     return FrameSlot(raw);
+}
+
+constexpr Result<PresetSlot, UnitError> PresetSlotTag::Parse(std::uint32_t raw) noexcept
+{
+    if (raw >= kPresetSlotCount)
+        return infra::Fail(UnitError::SlotOutOfRange);
+    return PresetSlot(raw);
 }
 
 constexpr Result<SetIndex, UnitError> SetIndexTag::Parse(std::uint32_t raw) noexcept

@@ -43,7 +43,7 @@ struct ComputePsos
 Result<Pipelines, Error> CreatePipelines(const GpuDevice& gpu, DXGI_FORMAT swapChainFormat) noexcept
 {
     static constexpr auto CreateBlit = [] [[nodiscard]] (const GpuDevice& gpu, ID3D12RootSignature* root, DXGI_FORMAT format) noexcept -> Result<Com<ID3D12PipelineState>, Error> {
-        static constexpr auto BlitDescription = [] [[nodiscard]] (ID3D12RootSignature * root, DXGI_FORMAT format) noexcept -> D3D12_GRAPHICS_PIPELINE_STATE_DESC {
+        static constexpr auto BlitDescription = [] [[nodiscard]] (ID3D12RootSignature* root, DXGI_FORMAT format) noexcept -> D3D12_GRAPHICS_PIPELINE_STATE_DESC {
             static constexpr auto WithBlitState = [] [[nodiscard]] (D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, DXGI_FORMAT format) noexcept -> D3D12_GRAPHICS_PIPELINE_STATE_DESC {
                 static constexpr auto WithTarget = [] [[nodiscard]] (D3D12_GRAPHICS_PIPELINE_STATE_DESC desc, DXGI_FORMAT format) noexcept -> D3D12_GRAPHICS_PIPELINE_STATE_DESC {
                     desc.NumRenderTargets = 1;

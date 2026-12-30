@@ -149,6 +149,19 @@ struct Replay
                         true };
 }
 
+[[nodiscard]] DisplayMode RandomDisplayMode(infra::RngState& rng) noexcept
+{
+    static constexpr std::array<DisplayMode, 3> kModes{ DisplayMode::Processed, DisplayMode::Original, DisplayMode::Split };
+    return kModes[proptest::DrawBelow(rng, 3)];
+}
+
+[[nodiscard]] std::optional<DisplayMode> RandomDisplayRequest(infra::RngState& rng) noexcept
+{
+    if (proptest::DrawBelow(rng, 10) != 0)
+        return std::nullopt;
+    return RandomDisplayMode(rng);
+}
+
 [[nodiscard]] FrameInput RandomInput(infra::RngState& rng, std::uint64_t clock, std::uint32_t backBuffer) noexcept
 {
     const auto buffer = BackBufferIndexTag::Parse(backBuffer % kBackBufferCount);
@@ -158,10 +171,8 @@ struct Replay
                        *buffer,
                        proptest::DrawBool(rng) ? std::optional<Fraction>{ *unmatched } : std::nullopt,
                        InstantTag::Parse(clock),
-                       proptest::DrawBelow(rng, 20) == 0,
-                       proptest::DrawBelow(rng, 20) == 0,
                        proptest::DrawBelow(rng, 8) == 0 ? std::optional<Fraction>{ *FractionTag::Parse(static_cast<float>(proptest::DrawBelow(rng, 1001)) / 1000.0f) } : std::nullopt,
-                       std::nullopt,
+                       RandomDisplayRequest(rng),
                        std::nullopt,
                        false };
 }
@@ -191,7 +202,7 @@ struct Replay
 {
     const SessionPlan plan = RandomPlan(rng);
     const FrameState state = InitialFrameState(plan);
-    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, std::nullopt, false };
+    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, std::nullopt, false };
     const auto framePlan = PlanFrame(plan, state, input);
     if (!framePlan.has_value())
         return false;
@@ -205,7 +216,7 @@ struct Replay
 {
     const SessionPlan plan = RandomPlan(rng);
     const FrameState state = InitialFrameState(plan);
-    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, std::nullopt, false };
+    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, std::nullopt, false };
     const auto framePlan = PlanFrame(plan, state, input);
     if (!framePlan.has_value())
         return false;
@@ -218,7 +229,7 @@ struct Replay
 {
     const SessionPlan plan = RandomPlan(rng);
     const FrameState state = InitialFrameState(plan);
-    const FrameInput input = FrameInput{ false, *BackBufferIndexTag::Parse(1), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, std::nullopt, false };
+    const FrameInput input = FrameInput{ false, *BackBufferIndexTag::Parse(1), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, std::nullopt, false };
     const auto framePlan = PlanFrame(plan, state, input);
     if (!framePlan.has_value())
         return false;
@@ -230,7 +241,7 @@ struct Replay
 {
     const SessionPlan plan = RandomPlan(rng);
     const FrameState state = InitialFrameState(plan);
-    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(2), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, std::nullopt, true };
+    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(2), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, std::nullopt, true };
     const auto framePlan = PlanFrame(plan, state, input);
     return framePlan.has_value() && framePlan->stop;
 }
@@ -243,22 +254,11 @@ struct Replay
     return PlanFrame(plan, state, input) == PlanFrame(plan, state, input);
 }
 
-[[nodiscard]] bool DisplayToggleIsInvolutive(infra::RngState& rng) noexcept
-{
-    const std::array<DisplayMode, 3> modes{ DisplayMode::Processed, DisplayMode::Original, DisplayMode::Split };
-    const DisplayMode start = modes[proptest::DrawBelow(rng, 3)];
-    const bool original = proptest::DrawBool(rng);
-    const DisplayMode once = NextDisplay(start, original, !original);
-    const bool changes = once != start;
-    const bool returnsFromProcessed = NextDisplay(NextDisplay(DisplayMode::Processed, original, !original), original, !original) == DisplayMode::Processed;
-    return changes && returnsFromProcessed && NextDisplay(start, false, false) == start;
-}
-
 [[nodiscard]] bool StatsReadbackRequiresBuiltInMotion(infra::RngState& rng) noexcept
 {
     const SessionPlan plan = RandomPlan(rng);
     const FrameState state = InitialFrameState(plan);
-    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, std::nullopt, false };
+    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, std::nullopt, false };
     const auto framePlan = PlanFrame(plan, state, input);
     if (!framePlan.has_value())
         return false;
@@ -341,12 +341,12 @@ struct Replay
 
 [[nodiscard]] FrameInput FreshInput() noexcept
 {
-    return FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, std::nullopt, false };
+    return FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, std::nullopt, false };
 }
 
 [[nodiscard]] FrameInput RepeatInput() noexcept
 {
-    return FrameInput{ false, *BackBufferIndexTag::Parse(1), std::nullopt, InstantTag::Parse(1000), false, false, std::nullopt, std::nullopt, std::nullopt, false };
+    return FrameInput{ false, *BackBufferIndexTag::Parse(1), std::nullopt, InstantTag::Parse(1000), std::nullopt, std::nullopt, std::nullopt, false };
 }
 
 [[nodiscard]] bool MatchDispatchesPredictFromTheCoarserFlow(infra::RngState& rng) noexcept
@@ -400,6 +400,33 @@ struct Replay
     return nullptr;
 }
 
+[[nodiscard]] bool DrawnWithMode(const StepList& steps, DisplayMode expected) noexcept
+{
+    const Draw* draw = DrawIn(steps);
+    return draw != nullptr && draw->mode == expected;
+}
+
+[[nodiscard]] bool FrameDrawsMode(const FramePlan& planned, DisplayMode expected) noexcept
+{
+    return planned.next.display == expected && DrawnWithMode(planned.steps, expected);
+}
+
+[[nodiscard]] bool ADisplayRequestReachesTheDrawnStep(infra::RngState& rng) noexcept
+{
+    const SessionPlan plan = RandomPlan(rng);
+    const DisplayMode requested = RandomDisplayMode(rng);
+    const FrameInput input{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), std::nullopt, requested, std::nullopt, false };
+    const auto framePlan = PlanFrame(plan, InitialFrameState(plan), input);
+    return framePlan.has_value() && FrameDrawsMode(*framePlan, requested);
+}
+
+[[nodiscard]] bool WithoutADisplayRequestTheModeHolds(infra::RngState& rng) noexcept
+{
+    const SessionPlan plan = RandomPlan(rng);
+    const auto framePlan = PlanFrame(plan, InitialFrameState(plan), FreshInput());
+    return framePlan.has_value() && FrameDrawsMode(*framePlan, plan.initialDisplay);
+}
+
 // The random plan may or may not run the model; these properties need one that does.
 [[nodiscard]] SessionPlan WithNeuralRendering(const SessionPlan& p) noexcept
 {
@@ -429,7 +456,7 @@ struct Replay
 
 [[nodiscard]] FrameInput RequestingControls(const LiveSettings& controls) noexcept
 {
-    return FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, controls, false };
+    return FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, controls, false };
 }
 
 // A settings change has to redraw the picture even when the desktop has sent no new frame: the capture
@@ -457,7 +484,7 @@ struct Replay
 
 [[nodiscard]] FrameInput StillScreen(const LiveSettings& controls) noexcept
 {
-    return FrameInput{ false, *BackBufferIndexTag::Parse(1), std::nullopt, InstantTag::Parse(1000), false, false, std::nullopt, std::nullopt, controls, false };
+    return FrameInput{ false, *BackBufferIndexTag::Parse(1), std::nullopt, InstantTag::Parse(1000), std::nullopt, std::nullopt, controls, false };
 }
 
 [[nodiscard]] bool RetuningReprocessesAStillScreen(infra::RngState& rng) noexcept
@@ -508,13 +535,13 @@ struct Replay
     return NeuralStepIn(framePlan->steps) == nullptr && draw != nullptr && draw->processed.kind != ResourceKind::NrOutput && !framePlan->next.controls.neuralRendering;
 }
 
-// Dragging the divider must reach the blit, not merely be recorded in the state.
+// Moving the split position must reach the blit, not merely be recorded in the state.
 [[nodiscard]] bool ADragMovesTheDividerInTheDrawnStep(infra::RngState& rng) noexcept
 {
     const SessionPlan plan = RandomPlan(rng);
     const FrameState state = InitialFrameState(plan);
     const Fraction requested = *FractionTag::Parse(static_cast<float>(proptest::DrawBelow(rng, 1001)) / 1000.0f);
-    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), false, false, requested, std::nullopt, std::nullopt, false };
+    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), requested, std::nullopt, std::nullopt, false };
     const auto framePlan = PlanFrame(plan, state, input);
     if (!framePlan.has_value())
         return false;
@@ -522,18 +549,26 @@ struct Replay
     return draw != nullptr && draw->split == requested && framePlan->next.split == requested;
 }
 
-// With no drag the divider stays where it was, whatever else the frame does.
+// With no split request the divider stays where it was, whatever else the frame does.
 [[nodiscard]] bool WithoutADragTheDividerHolds(infra::RngState& rng) noexcept
 {
     const SessionPlan plan = RandomPlan(rng);
     const Fraction held = *FractionTag::Parse(static_cast<float>(proptest::DrawBelow(rng, 1001)) / 1000.0f);
     const FrameState state = WithSplitPosition(InitialFrameState(plan), held);
-    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), false, false, std::nullopt, std::nullopt, std::nullopt, false };
+    const FrameInput input = FrameInput{ true, *BackBufferIndexTag::Parse(0), std::nullopt, InstantTag::Parse(0), std::nullopt, std::nullopt, std::nullopt, false };
     const auto framePlan = PlanFrame(plan, state, input);
     if (!framePlan.has_value())
         return false;
     const Draw* draw = DrawIn(framePlan->steps);
     return draw != nullptr && draw->split == held && framePlan->next.split == held;
+}
+
+[[nodiscard]] bool InitialStateWithSplitCarriesTheDivider(infra::RngState& rng) noexcept
+{
+    const SessionPlan plan = RandomPlan(rng);
+    const Fraction split = *FractionTag::Parse(static_cast<float>(proptest::DrawBelow(rng, 1001)) / 1000.0f);
+    const FrameState withSplit = InitialFrameStateWithSplit(plan, split);
+    return withSplit == WithSplitPosition(InitialFrameState(plan), split) && InitialFrameState(plan).split == *FractionTag::Parse(0.5f);
 }
 
 } // namespace
@@ -553,7 +588,8 @@ std::uint32_t FrameSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("repeat frames only blit", seed, 300, RepeatFrameOnlyBlits));
     failures += Failures(proptest::ForAll("quit stops the session", seed, 100, QuitStopsWithoutSideEffects));
     failures += Failures(proptest::ForAll("planning is deterministic", seed, 200, PlanIsDeterministic));
-    failures += Failures(proptest::ForAll("display toggles are involutive", seed, 100, DisplayToggleIsInvolutive));
+    failures += Failures(proptest::ForAll("a display request reaches the drawn step", seed, 200, ADisplayRequestReachesTheDrawnStep));
+    failures += Failures(proptest::ForAll("without a display request the mode holds", seed, 200, WithoutADisplayRequestTheModeHolds));
     failures += Failures(proptest::ForAll("stats readback only with built-in motion", seed, 300, StatsReadbackRequiresBuiltInMotion));
     failures += Failures(proptest::ForAll("a drag moves the divider in the drawn step", seed, 200, ADragMovesTheDividerInTheDrawnStep));
     failures += Failures(proptest::ForAll("without a drag the divider holds", seed, 200, WithoutADragTheDividerHolds));
@@ -562,6 +598,7 @@ std::uint32_t FrameSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("switching the model off drops its step", seed, 200, SwitchingTheModelOffDropsItsStep));
     failures += Failures(proptest::ForAll("retuning reprocesses a still screen", seed, 200, RetuningReprocessesAStillScreen));
     failures += Failures(proptest::ForAll("a still screen without a change only presents", seed, 200, AStillScreenWithoutAChangeOnlyPresents));
+    failures += Failures(proptest::ForAll("initial state with split carries the divider", seed, 200, InitialStateWithSplitCarriesTheDivider));
     return failures;
 }
 
