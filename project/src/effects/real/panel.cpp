@@ -140,6 +140,8 @@ constexpr std::array<FieldSpec, kFieldCount> kFields{ {
       L"How many times a frame the model runs, each pass on the picture the one before it made and with a history of its own. 1 is the model as it is meant to run.\r\n(You can manually set this "
       L"higher than the slider limit)",
       1, 8, 1, Notation::Count, 1, 1, std::numeric_limits<int>::max(), kPassesWarning },
+    { L"Pre-downscale", L"Downscale before neural rendering: 1 original size, 2 quarter area (half each axis), 3 ninth area. Higher runs faster and lets Super Resolution upscale back to target.", 1,
+      8, 1, Notation::Count, 1, 1, 8, nullptr },
 } };
 
 struct ToggleSpec
@@ -219,7 +221,11 @@ constexpr std::array<GroupSpec, kGroupCount> kGroups{ {
       nullptr },
     { L"Optical flow grid", L"How coarse the hardware flow engine's output is.", 3, { L"1", L"2", L"4" }, nullptr },
     { L"Optical flow effort", L"How hard the hardware flow engine works.", 3, { L"Slow", L"Medium", L"Fast" }, nullptr },
-    { L"Super resolution", L"Whether DLSS Super Resolution runs before the model, and whether it runs at all when the sizes match.", 3, { L"Auto", L"DLAA", L"Off" }, kNoSuperResolution },
+    { L"Super resolution",
+      L"Whether DLSS Super Resolution runs after the model to upscale back to the target size, and whether it runs at all when the sizes match.",
+      3,
+      { L"Auto", L"DLAA", L"Off" },
+      kNoSuperResolution },
     { L"Colour format", L"How much precision the model's picture carries.", 2, { L"8 bit", L"16 bit float", nullptr }, nullptr },
     { L"Log level", L"How much the log says.", 4, { L"Debug", L"Info", L"Warn", L"Error" }, nullptr },
 } };
@@ -453,9 +459,9 @@ constexpr std::array<PageSpec, static_cast<std::size_t>(Page::Count)> kPages{ {
         Of(Pick::Window), Of(Action::ModelScreenshot) } },
     { L"View", 8, { Of(List::Source), Of(Group::Cursor), Of(Toggle::CaptureBorder), kNextColumn, Of(List::Target), Of(Toggle::Vsync), Of(Toggle::Topmost), Of(Group::LogLevel) } },
     { L"Advanced",
-      14,
-      { Of(Group::Format), Of(Group::Sr), Of(Field::SrPreset), Of(Group::Motion), Of(Field::MvLevel), Of(Field::MvScaleX), Of(Field::MvScaleY), Of(Field::ResetThreshold), kNextColumn,
-        Of(List::Adapter), Of(Toggle::RedirectionBitmap), Of(Toggle::DebugLayer), Of(Toggle::Indicator), Of(Toggle::CubinCache) } },
+      15,
+      { Of(Group::Format), Of(Field::Downscale), Of(Group::Sr), Of(Field::SrPreset), Of(Group::Motion), Of(Field::MvLevel), Of(Field::MvScaleX), Of(Field::MvScaleY), Of(Field::ResetThreshold),
+        kNextColumn, Of(List::Adapter), Of(Toggle::RedirectionBitmap), Of(Toggle::DebugLayer), Of(Toggle::Indicator), Of(Toggle::CubinCache) } },
     { L"Capture", 7, { Of(Folder::Captures), Of(Toggle::AllParameters), Of(Toggle::CaptureCursor), Of(Action::Screenshot), Of(Action::Record), kNextColumn, Of(Frame::Comparison) } },
     { L"Presets",
       15,
@@ -1124,7 +1130,8 @@ static_assert(kCompareChoices.size() == kGroups[static_cast<std::size_t>(Group::
              live.resetThreshold.Get(),
              static_cast<float>(o.motionFinestLevel.Get()),
              static_cast<float>(o.srPreset.Get()),
-             static_cast<float>(live.passes.Get()) };
+             static_cast<float>(live.passes.Get()),
+             static_cast<float>(o.downscale.Get()) };
 }
 
 [[nodiscard]] std::array<bool, kToggleCount> StartingToggles(const interior::Options& o, const interior::LiveSettings& live, bool allParameters, bool captureCursor) noexcept
@@ -1628,15 +1635,16 @@ using Piece = infra::BoundedString<char, kPieceCapacity>;
     constexpr std::array<const char*, 2> formats{ "rgba8", "rgba16f" };
     constexpr std::array<const char*, 3> sr{ "auto", "dlaa", "off" };
     constexpr std::array<const char*, 3> motion{ "builtin", "nvof", "none" };
-    const std::array<Piece, 9> pieces{ WindowPiece(panel),
-                                       SourcePiece(panel),
-                                       FromListPiece(panel, List::Target, "target"),
-                                       Choice(panel, Group::Format, "format", formats),
-                                       Choice(panel, Group::Sr, "sr", sr),
-                                       Whole(panel, Field::SrPreset, "sr-preset"),
-                                       Choice(panel, Group::Motion, "mv", motion),
-                                       Whole(panel, Field::MvLevel, "mv-level"),
-                                       FromListPiece(panel, List::Adapter, "adapter") };
+    const std::array<Piece, 10> pieces{ WindowPiece(panel),
+                                        SourcePiece(panel),
+                                        FromListPiece(panel, List::Target, "target"),
+                                        Choice(panel, Group::Format, "format", formats),
+                                        Whole(panel, Field::Downscale, "downscale"),
+                                        Choice(panel, Group::Sr, "sr", sr),
+                                        Whole(panel, Field::SrPreset, "sr-preset"),
+                                        Choice(panel, Group::Motion, "mv", motion),
+                                        Whole(panel, Field::MvLevel, "mv-level"),
+                                        FromListPiece(panel, List::Adapter, "adapter") };
     return JoinedAll(so, pieces);
 }
 
@@ -2914,6 +2922,11 @@ interior::PresetSettings ReadPresetSettings(const ControlPanel& panel, const int
         return formats[std::min(ChosenIn(panel, Group::Format, 0), formats.size() - 1)];
     };
 
+    static constexpr auto DownscaleOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::DownscaleFactor {
+        const std::uint32_t raw = static_cast<std::uint32_t>(std::max(1L, std::lround(SettledValue(panel, Field::Downscale))));
+        return interior::DownscaleFactorTag::Parse(raw).value_or(interior::DefaultOptions().downscale);
+    };
+
     static constexpr auto SrOf = [] [[nodiscard]] (const ControlPanel& panel) noexcept -> interior::SrMode {
         constexpr std::array<interior::SrMode, 3> modes{ interior::SrMode::Auto, interior::SrMode::Dlaa, interior::SrMode::Off };
         return modes[std::min(ChosenIn(panel, Group::Sr, 0), modes.size() - 1)];
@@ -2952,6 +2965,7 @@ interior::PresetSettings ReadPresetSettings(const ControlPanel& panel, const int
                                      OptionalMonitorOf(panel, source),
                                      OptionalAdapterOf(panel),
                                      FormatOf(panel),
+                                     DownscaleOf(panel),
                                      SrOf(panel),
                                      SrPresetOf(panel),
                                      MotionOf(panel),
@@ -2987,7 +3001,8 @@ void ApplyPresetSettings(const ControlPanel& panel, const interior::PresetSettin
                      s.live.resetThreshold.Get(),
                      static_cast<float>(s.motionFinestLevel.Get()),
                      static_cast<float>(s.srPreset.Get()),
-                     static_cast<float>(s.live.passes.Get()) };
+                     static_cast<float>(s.live.passes.Get()),
+                     static_cast<float>(s.downscale.Get()) };
         };
 
         static constexpr auto ForceField = [](const ControlPanel& panel, std::size_t f, float value) noexcept -> void {

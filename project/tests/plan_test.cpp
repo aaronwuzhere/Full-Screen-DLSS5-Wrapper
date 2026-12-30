@@ -112,32 +112,80 @@ using namespace interior;
     return ChooseQuality(TableFor(size), size, size) == std::optional<SrQuality>{ SrQuality::Dlaa };
 }
 
-[[nodiscard]] bool WorkExtentIsTargetOnlyWithSr(infra::RngState& rng) noexcept
+[[nodiscard]] bool WorkExtentMatchesDownscaledSourceAndFeedsSr(infra::RngState& rng) noexcept
 {
     const Extent source = RandomExtent(rng);
     const Extent target = RandomExtent(rng);
-    const auto plan = PlanSession(DefaultOptions(), GeometryFor(source, target), TableFor(target));
+    Options options = DefaultOptions();
+    options.downscale = *DownscaleFactorTag::Parse(proptest::DrawBetween(rng, 1, kMaxDownscale));
+    const auto plan = PlanSession(options, GeometryFor(source, target), TableFor(target));
     if (!plan.has_value())
-        return true;
-    return plan->superResolution.has_value() ? plan->work == target : plan->work == source;
+        return false;
+    const Extent expectedWork = Downscaled(source, options.downscale);
+    const bool srOk = !plan->superResolution.has_value() || (plan->superResolution->input == expectedWork && plan->superResolution->output == target);
+    return plan->work == expectedWork && plan->levels == LevelCountFor(expectedWork) && srOk;
 }
 
-[[nodiscard]] bool ScalesMatchWorkOverSource(infra::RngState& rng) noexcept
+[[nodiscard]] bool DefaultMotionScalesAreOne(infra::RngState& rng) noexcept
 {
     const Extent source = RandomExtent(rng);
     const Extent target = RandomExtent(rng);
-    const auto plan = PlanSession(DefaultOptions(), GeometryFor(source, target), TableFor(target));
+    Options options = DefaultOptions();
+    options.downscale = *DownscaleFactorTag::Parse(proptest::DrawBetween(rng, 1, kMaxDownscale));
+    const auto plan = PlanSession(options, GeometryFor(source, target), TableFor(target));
+    return plan.has_value() && plan->mvScaleX.Get() == 1.0f && plan->mvScaleY.Get() == 1.0f;
+}
+
+[[nodiscard]] bool DownscaleFourKBridgesViaSrAndFallsBackPastThreeX(infra::RngState&) noexcept
+{
+    const Extent fourK{ *PixelCountTag::Parse(3840), *PixelCountTag::Parse(2160) };
+    const Extent fullHd{ *PixelCountTag::Parse(1920), *PixelCountTag::Parse(1080) };
+    const Extent hd{ *PixelCountTag::Parse(1280), *PixelCountTag::Parse(720) };
+    const Extent qhd{ *PixelCountTag::Parse(960), *PixelCountTag::Parse(540) };
+    const Geometry g = GeometryFor(fourK, fourK);
+    const QualityTable table = TableFor(fourK);
+
+    Options d2 = DefaultOptions();
+    d2.downscale = *DownscaleFactorTag::Parse(2);
+    const auto p2 = PlanSession(d2, g, table);
+
+    Options d3 = DefaultOptions();
+    d3.downscale = *DownscaleFactorTag::Parse(3);
+    const auto p3 = PlanSession(d3, g, table);
+
+    Options d4 = DefaultOptions();
+    d4.downscale = *DownscaleFactorTag::Parse(4);
+    const auto p4 = PlanSession(d4, g, table);
+
+    Options d4Dlaa = d4;
+    d4Dlaa.sr = SrMode::Dlaa;
+    const auto p4Dlaa = PlanSession(d4Dlaa, g, table);
+
+    return p2.has_value() && p2->work == fullHd && p2->superResolution.has_value() && p2->superResolution->input == fullHd && p2->superResolution->output == fourK &&
+           p2->superResolution->quality == SrQuality::Performance && p3.has_value() && p3->work == hd && p3->superResolution.has_value() && p3->superResolution->input == hd &&
+           p3->superResolution->output == fourK && p3->superResolution->quality == SrQuality::UltraPerformance && p4.has_value() && p4->work == qhd && !p4->superResolution.has_value() &&
+           p4Dlaa.has_value() && p4Dlaa->work == qhd && !p4Dlaa->superResolution.has_value();
+}
+
+[[nodiscard]] bool NeuralRenderingOffSkipsPreDownscale(infra::RngState& rng) noexcept
+{
+    const Extent source = RandomExtent(rng);
+    const Extent target = RandomExtent(rng);
+    Options options = DefaultOptions();
+    options.neuralRendering = false;
+    options.downscale = *DownscaleFactorTag::Parse(proptest::DrawBetween(rng, 2, kMaxDownscale));
+    const auto plan = PlanSession(options, GeometryFor(source, target), TableFor(target));
     if (!plan.has_value())
-        return true;
-    const float expected = static_cast<float>(plan->work.width.Get()) / static_cast<float>(source.width.Get());
-    return plan->mvScaleX.Get() == expected;
+        return false;
+    const bool srOk = !plan->superResolution.has_value() || (plan->superResolution->input == source && plan->superResolution->output == target);
+    return WorkingExtent(options, source) == source && plan->work == source && srOk;
 }
 
 [[nodiscard]] bool SrOffNeverPlansSuperResolution(infra::RngState& rng) noexcept
 {
     const Extent source = RandomExtent(rng);
     const Extent target = RandomExtent(rng);
-    const std::array<std::wstring_view, 1> args{ L"--sr=off" };
+    const std::array<std::wstring_view, 2> args{ L"--sr=off", L"--downscale=2" };
     const auto options = ParseOptions(args);
     const auto plan = PlanSession(*options, GeometryFor(source, target), TableFor(target));
     return plan.has_value() && !plan->superResolution.has_value();
@@ -169,8 +217,10 @@ std::uint32_t PlanSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("the quality order follows the ratio boundaries", seed, 1, QualityOrderFollowsTheRatioBoundaries));
     failures += Failures(proptest::ForAll("chosen quality contains the input", seed, 1000, ChosenQualityContainsInput));
     failures += Failures(proptest::ForAll("same size prefers DLAA", seed, 200, SameSizePrefersDlaa));
-    failures += Failures(proptest::ForAll("work extent is the target only with SR", seed, 500, WorkExtentIsTargetOnlyWithSr));
-    failures += Failures(proptest::ForAll("motion scales are work over source", seed, 500, ScalesMatchWorkOverSource));
+    failures += Failures(proptest::ForAll("work extent matches downscaled source and feeds SR", seed, 500, WorkExtentMatchesDownscaledSourceAndFeedsSr));
+    failures += Failures(proptest::ForAll("default motion scales are 1.0", seed, 500, DefaultMotionScalesAreOne));
+    failures += Failures(proptest::ForAll("4K pre-downscale bridges 2x/3x via SR and falls back cleanly at 4x", seed, 1, DownscaleFourKBridgesViaSrAndFallsBackPastThreeX));
+    failures += Failures(proptest::ForAll("--nr off skips pre-downscale", seed, 300, NeuralRenderingOffSkipsPreDownscale));
     failures += Failures(proptest::ForAll("--sr off never plans SR", seed, 300, SrOffNeverPlansSuperResolution));
     failures += Failures(proptest::ForAll("pyramid levels halve and stay positive", seed, 500, LevelExtentsHalveAndStayPositive));
     failures += Failures(proptest::ForAll("thread groups cover the extent", seed, 500, GroupsCoverExtent));

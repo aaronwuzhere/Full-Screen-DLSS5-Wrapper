@@ -99,7 +99,7 @@ struct Overlaid
     };
     const FrameSize size = EvenSizeOf(layout);
     return WriterFor(file).and_then([&](const Com<IMFSinkWriter>& writer) {
-        return StreamOf(writer, size).and_then([&](DWORD stream) { return Check(writer->BeginWriting(), ApiCall::MfBeginWriting).transform([&] { return Track{ writer, stream, file }; }); });
+        return StreamOf(writer, size).and_then([&](DWORD stream) { return Check(writer->BeginWriting(), ApiCall::MfBeginWriting).transform([&] { return Track{ writer, stream, file, size }; }); });
     });
 }
 
@@ -118,6 +118,29 @@ struct Overlaid
     return static_cast<BYTE>(std::lround(value * 255.0f));
 }
 
+void ConvertPixel(const std::byte* row, DXGI_FORMAT format, UINT32 sx, BYTE* out) noexcept
+{
+    if (format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB)
+    {
+        std::memcpy(out, row + static_cast<std::size_t>(sx) * kBytesPerPixel, kBytesPerPixel);
+        return;
+    }
+    if (format == DXGI_FORMAT_R16G16B16A16_FLOAT)
+    {
+        const std::uint16_t* halves = reinterpret_cast<const std::uint16_t*>(row) + static_cast<std::size_t>(sx) * kHalvesPerPixel;
+        out[0] = ByteOfHalf(halves[2]);
+        out[1] = ByteOfHalf(halves[1]);
+        out[2] = ByteOfHalf(halves[0]);
+        out[3] = 255;
+        return;
+    }
+    const BYTE* bytes = reinterpret_cast<const BYTE*>(row) + static_cast<std::size_t>(sx) * kBytesPerPixel;
+    out[0] = bytes[2];
+    out[1] = bytes[1];
+    out[2] = bytes[0];
+    out[3] = 255;
+}
+
 // WAIVER(R2): every pixel of both pictures passes through here each frame, so the rows are converted with
 // loops rather than ranges, which is what keeps a frame's worth within a frame.
 void ConvertRow(const std::byte* row, DXGI_FORMAT format, UINT32 width, BYTE* out) noexcept
@@ -127,26 +150,8 @@ void ConvertRow(const std::byte* row, DXGI_FORMAT format, UINT32 width, BYTE* ou
         std::memcpy(out, row, width * kBytesPerPixel);
         return;
     }
-    if (format == DXGI_FORMAT_R16G16B16A16_FLOAT)
-    {
-        const std::uint16_t* halves = reinterpret_cast<const std::uint16_t*>(row);
-        for (UINT32 x = 0; x < width; ++x)
-        {
-            out[x * kBytesPerPixel + 0] = ByteOfHalf(halves[x * kHalvesPerPixel + 2]);
-            out[x * kBytesPerPixel + 1] = ByteOfHalf(halves[x * kHalvesPerPixel + 1]);
-            out[x * kBytesPerPixel + 2] = ByteOfHalf(halves[x * kHalvesPerPixel + 0]);
-            out[x * kBytesPerPixel + 3] = 255;
-        }
-        return;
-    }
-    const BYTE* bytes = reinterpret_cast<const BYTE*>(row);
     for (UINT32 x = 0; x < width; ++x)
-    {
-        out[x * kBytesPerPixel + 0] = bytes[x * kBytesPerPixel + 2];
-        out[x * kBytesPerPixel + 1] = bytes[x * kBytesPerPixel + 1];
-        out[x * kBytesPerPixel + 2] = bytes[x * kBytesPerPixel + 0];
-        out[x * kBytesPerPixel + 3] = 255;
-    }
+        ConvertPixel(row, format, x, out + static_cast<std::size_t>(x) * kBytesPerPixel);
 }
 
 // WAIVER(R2): the rows are walked with a loop, for the reason given above.
@@ -154,8 +159,25 @@ void ConvertRows(const std::byte* rows, const Layout& layout, const FrameSize& s
 {
     const UINT pitch = layout.footprint.Footprint.RowPitch;
     const DXGI_FORMAT format = layout.footprint.Footprint.Format;
+    const UINT32 srcW = layout.footprint.Footprint.Width;
+    const UINT32 srcH = layout.footprint.Footprint.Height;
+    if (Even(srcW) == size.width && Even(srcH) == size.height)
+    {
+        for (UINT32 y = 0; y < size.height; ++y)
+            ConvertRow(rows + static_cast<std::size_t>(y) * pitch, format, size.width, out + static_cast<std::size_t>(y) * size.width * kBytesPerPixel);
+        return;
+    }
     for (UINT32 y = 0; y < size.height; ++y)
-        ConvertRow(rows + static_cast<std::size_t>(y) * pitch, format, size.width, out + static_cast<std::size_t>(y) * size.width * kBytesPerPixel);
+    {
+        const UINT32 sy = static_cast<UINT32>((static_cast<UINT64>(y) * srcH) / size.height);
+        const std::byte* srcRow = rows + static_cast<std::size_t>(sy) * pitch;
+        BYTE* dstRow = out + static_cast<std::size_t>(y) * size.width * kBytesPerPixel;
+        for (UINT32 x = 0; x < size.width; ++x)
+        {
+            const UINT32 sx = static_cast<UINT32>((static_cast<UINT64>(x) * srcW) / size.width);
+            ConvertPixel(srcRow, format, sx, dstRow + static_cast<std::size_t>(x) * kBytesPerPixel);
+        }
+    }
 }
 
 // WAIVER(R12): DXGI's formats are an open set; the ones a picture of ours can be in are named, and the rest refused.
@@ -206,7 +228,7 @@ void ConvertRows(const std::byte* rows, const Layout& layout, const FrameSize& s
             .transform([&sample] { return sample; });
     };
     return Convertible(readback.layout.footprint.Footprint.Format)
-        .and_then([&] { return BufferOf(readback, rows, EvenSizeOf(readback.layout), overlaid); })
+        .and_then([&] { return BufferOf(readback, rows, track.size, overlaid); })
         .and_then([&](const Com<IMFMediaBuffer>& buffer) { return SampleOf(buffer, time, duration); })
         .and_then([&](const Com<IMFSample>& sample) { return Check(track.writer->WriteSample(track.stream, sample.Get()), ApiCall::MfWriteSample); });
 }

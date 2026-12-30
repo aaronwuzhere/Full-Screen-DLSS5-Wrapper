@@ -4,6 +4,7 @@
 #include "shaders/BlitVS.h"
 #include "shaders/ConvertCS.h"
 #include "shaders/DownsampleCS.h"
+#include "shaders/DownscaleColorCS.h"
 #include "shaders/FinalizeCS.h"
 #include "shaders/FlowToMvCS.h"
 #include "shaders/MatchCS.h"
@@ -32,6 +33,7 @@ struct Roots
 struct ComputePsos
 {
     Com<ID3D12PipelineState> convert;
+    Com<ID3D12PipelineState> downscaleColor;
     Com<ID3D12PipelineState> downsample;
     Com<ID3D12PipelineState> match;
     Com<ID3D12PipelineState> finalize;
@@ -144,10 +146,14 @@ Result<Pipelines, Error> CreatePipelines(const GpuDevice& gpu, DXGI_FORMAT swapC
             return Check(gpu.device->CreateComputePipelineState(&desc, IID_PPV_ARGS(&pso)), ApiCall::CreateComputePipelineState).transform([&pso] { return pso; });
         };
         return CreateCompute(gpu, root, kConvertCS).and_then([&](const Com<ID3D12PipelineState>& convert) {
-            return CreateCompute(gpu, root, kDownsampleCS).and_then([&](const Com<ID3D12PipelineState>& downsample) {
-                return CreateCompute(gpu, root, kMatchCS).and_then([&](const Com<ID3D12PipelineState>& match) {
-                    return CreateCompute(gpu, root, kFinalizeCS).and_then([&](const Com<ID3D12PipelineState>& finalize) {
-                        return CreateCompute(gpu, root, kFlowToMvCS).transform([&](const Com<ID3D12PipelineState>& flowToMv) { return ComputePsos{ convert, downsample, match, finalize, flowToMv }; });
+            return CreateCompute(gpu, root, kDownscaleColorCS).and_then([&](const Com<ID3D12PipelineState>& downscaleColor) {
+                return CreateCompute(gpu, root, kDownsampleCS).and_then([&](const Com<ID3D12PipelineState>& downsample) {
+                    return CreateCompute(gpu, root, kMatchCS).and_then([&](const Com<ID3D12PipelineState>& match) {
+                        return CreateCompute(gpu, root, kFinalizeCS).and_then([&](const Com<ID3D12PipelineState>& finalize) {
+                            return CreateCompute(gpu, root, kFlowToMvCS).transform([&](const Com<ID3D12PipelineState>& flowToMv) {
+                                return ComputePsos{ convert, downscaleColor, downsample, match, finalize, flowToMv };
+                            });
+                        });
                     });
                 });
             });
@@ -156,7 +162,7 @@ Result<Pipelines, Error> CreatePipelines(const GpuDevice& gpu, DXGI_FORMAT swapC
     return CreateRoots(gpu).and_then([&](const Roots& roots) {
         return CreateComputePsos(gpu, roots.compute.Get()).and_then([&](const ComputePsos& c) {
             return CreateBlit(gpu, roots.blit.Get(), swapChainFormat).transform([&](const Com<ID3D12PipelineState>& blit) {
-                return Pipelines{ roots.compute, roots.blit, c.convert, c.downsample, c.match, c.finalize, c.flowToMv, blit };
+                return Pipelines{ roots.compute, roots.blit, c.convert, c.downscaleColor, c.downsample, c.match, c.finalize, c.flowToMv, blit };
             });
         });
     });
@@ -167,6 +173,7 @@ ID3D12PipelineState* PsoFor(const Pipelines& p, interior::PassId pass) noexcept
     switch (pass)
     {
     case interior::PassId::Convert: return p.convert.Get();
+    case interior::PassId::DownscaleColor: return p.downscaleColor.Get();
     case interior::PassId::Downsample: return p.downsample.Get();
     case interior::PassId::Match: return p.match.Get();
     case interior::PassId::Finalize: return p.finalize.Get();

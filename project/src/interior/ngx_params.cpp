@@ -137,12 +137,12 @@ Result<NrParameterList, infra::CapacityExceeded> NrEvaluationParameters(const Nr
     static constexpr auto GuidePairs = [] [[nodiscard]] (const EvaluateNr& e) noexcept -> std::array<Pair, 10> {
         return { UInt(NrParameter::DepthSubrectBaseX, 0u),
                  UInt(NrParameter::DepthSubrectBaseY, 0u),
-                 UInt(NrParameter::DepthSubrectWidth, e.guide.width.Get()),
-                 UInt(NrParameter::DepthSubrectHeight, e.guide.height.Get()),
+                 UInt(NrParameter::DepthSubrectWidth, e.work.width.Get()),
+                 UInt(NrParameter::DepthSubrectHeight, e.work.height.Get()),
                  UInt(NrParameter::MVecSubrectBaseX, 0u),
                  UInt(NrParameter::MVecSubrectBaseY, 0u),
-                 UInt(NrParameter::MVecSubrectWidth, e.guide.width.Get()),
-                 UInt(NrParameter::MVecSubrectHeight, e.guide.height.Get()),
+                 UInt(NrParameter::MVecSubrectWidth, e.work.width.Get()),
+                 UInt(NrParameter::MVecSubrectHeight, e.work.height.Get()),
                  Float(NrParameter::MVecScaleX, e.mvScaleX.Get()),
                  Float(NrParameter::MVecScaleY, e.mvScaleY.Get()) };
     };

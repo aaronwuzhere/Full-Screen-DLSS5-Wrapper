@@ -57,9 +57,10 @@ struct SessionPlan
     [[nodiscard]] friend constexpr bool operator==(const SessionPlan&, const SessionPlan&) noexcept = default;
 };
 
-enum class PlanError : std::uint8_t { SuperResolutionCannotBridge, ScaleOutOfRange, Arithmetic, Levels };
+enum class PlanError : std::uint8_t { Arithmetic, Levels };
 
-[[nodiscard]] bool WantsSuperResolution(const Options& options, const Extent& source, const Extent& target) noexcept;
+[[nodiscard]] Extent WorkingExtent(const Options& options, const Extent& source) noexcept;
+[[nodiscard]] bool WantsSuperResolution(const Options& options, const Extent& work, const Extent& target) noexcept;
 [[nodiscard]] std::optional<SrQuality> ChooseQuality(const QualityTable& table, const Extent& input, const Extent& output) noexcept;
 [[nodiscard]] Result<SessionPlan, PlanError> PlanSession(const Options& options, const Geometry& geometry, const QualityTable& table) noexcept;
 [[nodiscard]] DisplayMode InitialDisplay(CompareMode compare) noexcept;

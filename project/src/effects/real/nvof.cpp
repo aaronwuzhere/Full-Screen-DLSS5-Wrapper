@@ -142,8 +142,8 @@ Result<OpticalFlow, Error> CreateOpticalFlow(const GpuDevice& gpu, const interio
                     }
                     return NV_OF_PERF_LEVEL_MEDIUM;
                 };
-                return NV_OF_INIT_PARAMS{ plan.source.width.Get(),
-                                          plan.source.height.Get(),
+                return NV_OF_INIT_PARAMS{ plan.work.width.Get(),
+                                          plan.work.height.Get(),
                                           OutputGridOf(plan.nvofGrid),
                                           HintGridOf(plan.nvofGrid),
                                           NV_OF_MODE_OPTICALFLOW,

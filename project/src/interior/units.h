@@ -22,11 +22,11 @@ enum class UnitError : std::uint8_t {
     FractionOutOfRange,
     DepthOutOfRange,
     IntensityOutOfRange,
-    ScaleOutOfRange,
     LevelOutOfRange,
     LevelCountOutOfRange,
     PassCountZero,
     PresetOutOfRange,
+    DownscaleOutOfRange,
     SlotOutOfRange,
     BackBufferOutOfRange,
     GroupCountZero,
@@ -40,11 +40,11 @@ constexpr std::uint32_t kMaxMonitors = 16;
 constexpr std::uint32_t kMaxLevels = 8;
 constexpr std::uint32_t kShippedNgxPreset = 1; // the only preset in the 310.8 model; others fall back to it
 constexpr std::uint32_t kMaxSrPreset = 15;
+constexpr std::uint32_t kMaxDownscale = 8;
 constexpr std::uint32_t kDescriptorsPerFrame = 512;
 constexpr std::uint32_t kBackBufferCount = 3;
 constexpr std::uint32_t kFrameSlotCount = 2;
 constexpr std::uint32_t kPresetSlotCount = 12;
-constexpr float kMaxScale = 64.0f;
 constexpr float kFloatMax = 3.402823466e+38f;
 
 struct PixelCountTag;
@@ -169,13 +169,6 @@ struct DepthValueTag
     [[nodiscard]] static constexpr Result<DepthValue, UnitError> Parse(float raw) noexcept;
 };
 
-struct ScaleTag;
-using Scale = infra::Strong<float, ScaleTag>;
-struct ScaleTag
-{
-    [[nodiscard]] static constexpr Result<Scale, UnitError> Parse(float raw) noexcept;
-};
-
 // What the model multiplies the motion vectors by. It applies no range of its own, and a negative value
 // is the way to flip an axis, so only a finite number is asked for.
 struct MotionScaleTag;
@@ -183,8 +176,6 @@ using MotionScale = infra::Strong<float, MotionScaleTag>;
 struct MotionScaleTag
 {
     [[nodiscard]] static constexpr Result<MotionScale, UnitError> Parse(float raw) noexcept;
-    // An upscale ratio is a finite positive number, so it is already a motion scale.
-    [[nodiscard]] static constexpr MotionScale Of(Scale scale) noexcept { return MotionScale(scale.Get()); }
 };
 
 struct LevelIndexTag;
@@ -226,6 +217,17 @@ using SrPreset = infra::Strong<std::uint32_t, SrPresetTag>;
 struct SrPresetTag
 {
     [[nodiscard]] static constexpr Result<SrPreset, UnitError> Parse(std::uint32_t raw) noexcept;
+};
+
+// Linear pre-downscale divisor before neural rendering: 1 is original size, 2 is half each axis (quarter area), etc.
+struct DownscaleFactorTag;
+using DownscaleFactor = infra::Strong<std::uint32_t, DownscaleFactorTag>;
+struct DownscaleFactorTag
+{
+    [[nodiscard]] static constexpr Result<DownscaleFactor, UnitError> Parse(std::uint32_t raw) noexcept;
+
+private:
+    [[nodiscard]] static constexpr Result<DownscaleFactor, UnitError> ParseNonZero(std::uint32_t raw) noexcept;
 };
 
 struct FrameNumberTag;
@@ -478,13 +480,6 @@ constexpr Result<DepthValue, UnitError> DepthValueTag::Parse(float raw) noexcept
     return DepthValue(raw);
 }
 
-constexpr Result<Scale, UnitError> ScaleTag::Parse(float raw) noexcept
-{
-    if (IsOutsideOrNaN(raw, 0.0f, kMaxScale))
-        return infra::Fail(UnitError::ScaleOutOfRange);
-    return Scale(raw);
-}
-
 constexpr Result<MotionScale, UnitError> MotionScaleTag::Parse(float raw) noexcept
 {
     if (IsNotFinite(raw))
@@ -532,6 +527,20 @@ constexpr Result<SrPreset, UnitError> SrPresetTag::Parse(std::uint32_t raw) noex
     if (raw > kMaxSrPreset)
         return infra::Fail(UnitError::PresetOutOfRange);
     return SrPreset(raw);
+}
+
+constexpr Result<DownscaleFactor, UnitError> DownscaleFactorTag::ParseNonZero(std::uint32_t raw) noexcept
+{
+    if (raw > kMaxDownscale)
+        return infra::Fail(UnitError::DownscaleOutOfRange);
+    return DownscaleFactor(raw);
+}
+
+constexpr Result<DownscaleFactor, UnitError> DownscaleFactorTag::Parse(std::uint32_t raw) noexcept
+{
+    if (IsZero(raw))
+        return infra::Fail(UnitError::DownscaleOutOfRange);
+    return ParseNonZero(raw);
 }
 
 constexpr FrameNumber FrameNumberTag::Parse(std::uint64_t raw) noexcept

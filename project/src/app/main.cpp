@@ -352,7 +352,7 @@ struct Ended
 
     static constexpr auto CreateDevices = [] [[nodiscard]] (const Console& console, const Base& b) noexcept -> Result<Devices, Error> {
         static constexpr auto WantsNgx = [] [[nodiscard]] (const Options& o, const Geometry& g) noexcept -> bool {
-            return o.neuralRendering || interior::WantsSuperResolution(o, g.sourceExtent, g.targetExtent);
+            return o.neuralRendering || interior::WantsSuperResolution(o, interior::WorkingExtent(o, g.sourceExtent), g.targetExtent);
         };
 
         static constexpr auto RequireNvidia = [] [[nodiscard]] (const real::GpuDevice& device, bool wanted) noexcept -> Status<Error> {
@@ -621,8 +621,13 @@ struct Ended
                     return {};
                 return LogTuning(console, p.tuning);
             };
-            const Line line = infra::Formatted<kLineCapacity>("Pipeline: capture {}x{} -> {} -> {} -> {} -> present {}x{}", p.source.width.Get(), p.source.height.Get(), MotionName(p.motion),
-                                                              SuperResolutionText(p).Get(), NeuralRenderingText(p).Get(), p.target.width.Get(), p.target.height.Get());
+            static constexpr auto WorkText = [] [[nodiscard]] (const SessionPlan& p) noexcept -> Line {
+                if (p.work == p.source)
+                    return Line{};
+                return infra::Formatted<kLineCapacity>("downscale {}x{} -> ", p.work.width.Get(), p.work.height.Get());
+            };
+            const Line line = infra::Formatted<kLineCapacity>("Pipeline: capture {}x{} -> {}{} -> {} -> {} -> present {}x{}", p.source.width.Get(), p.source.height.Get(), WorkText(p).Get(),
+                                                              MotionName(p.motion), NeuralRenderingText(p).Get(), SuperResolutionText(p).Get(), p.target.width.Get(), p.target.height.Get());
             return Log(console, LogLevel::Info, line.Get()).and_then([&] { return LogTuningIf(console, p); });
         };
 

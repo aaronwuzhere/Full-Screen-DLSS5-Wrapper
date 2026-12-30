@@ -37,7 +37,7 @@ using namespace interior;
 {
     const float nan = std::bit_cast<float>(0x7FC00000u);
     const float infinity = std::bit_cast<float>(0x7F800000u);
-    return !FractionTag::Parse(nan).has_value() && !ScaleTag::Parse(nan).has_value() && !StrengthTag::Parse(nan).has_value() && !StrengthTag::Parse(infinity).has_value() &&
+    return !FractionTag::Parse(nan).has_value() && !MotionScaleTag::Parse(nan).has_value() && !StrengthTag::Parse(nan).has_value() && !StrengthTag::Parse(infinity).has_value() &&
            !SkinStrengthTag::Parse(nan).has_value() && !NrIntensityTag::Parse(nan).has_value();
 }
 
@@ -136,6 +136,14 @@ using namespace interior;
 
 } // namespace
 
+[[nodiscard]] bool DownscaleFactorAcceptsOneThroughMax(infra::RngState& rng) noexcept
+{
+    const std::uint32_t raw = proptest::DrawBelow(rng, kMaxDownscale + 4);
+    const auto parsed = DownscaleFactorTag::Parse(raw);
+    const bool valid = raw >= 1 && raw <= kMaxDownscale;
+    return parsed.has_value() == valid && (!valid || parsed->Get() == raw);
+}
+
 std::uint32_t UnitsSuite(std::uint64_t seed) noexcept
 {
     std::uint32_t failures = 0;
@@ -153,6 +161,7 @@ std::uint32_t UnitsSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("NVIDIA driver number follows the public convention", seed, 500, NvidiaNumberFollowsConvention));
     failures += Failures(proptest::ForAll("Known drivers map to their public numbers", seed, 1, KnownDriversMapToKnownNumbers));
     failures += Failures(proptest::ForAll("PresetSlot accepts 0..11", seed, 64, PresetSlotAcceptsTwelveSlots));
+    failures += Failures(proptest::ForAll("DownscaleFactor accepts 1..8", seed, 64, DownscaleFactorAcceptsOneThroughMax));
     return failures;
 }
 

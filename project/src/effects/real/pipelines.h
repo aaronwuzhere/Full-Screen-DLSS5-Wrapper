@@ -14,6 +14,7 @@ struct Pipelines
     Com<ID3D12RootSignature> computeRoot;
     Com<ID3D12RootSignature> blitRoot;
     Com<ID3D12PipelineState> convert;
+    Com<ID3D12PipelineState> downscaleColor;
     Com<ID3D12PipelineState> downsample;
     Com<ID3D12PipelineState> match;
     Com<ID3D12PipelineState> finalize;

@@ -22,7 +22,7 @@ using UniqueFont = std::unique_ptr<std::remove_pointer_t<HFONT>, FontDeleter>;
 enum class Page : std::size_t { Model, View, Advanced, Capture, Presets, About, Inert, Count };
 
 // A number the operator sets: a slider to sweep it, a box to type it, arrows to step it.
-enum class Field : std::size_t { Intensity, LocalStructure, LocalTone, Skin, MvScaleX, MvScaleY, Split, DepthValue, ResetThreshold, MvLevel, SrPreset, Passes, Count };
+enum class Field : std::size_t { Intensity, LocalStructure, LocalTone, Skin, MvScaleX, MvScaleY, Split, DepthValue, ResetThreshold, MvLevel, SrPreset, Passes, Downscale, Count };
 
 // A switch the operator flips.
 enum class Toggle : std::size_t {

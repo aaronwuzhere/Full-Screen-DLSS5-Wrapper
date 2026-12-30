@@ -4,8 +4,9 @@
 
 cbuffer Constants : register(b0)
 {
-    uint2 g_Size;   // canvas size in pixels
-    uint2 g_Unused;
+    uint2 g_Size;      // canvas size in pixels
+    uint  g_WriteLuma; // 1 when luma level 0 matches canvas size, 0 when written by DownscaleColor
+    uint  g_Unused;
 };
 
 Texture2D<float4>   g_Source : register(t0); // capture canvas
@@ -21,5 +22,6 @@ void CS_Convert(uint3 id : SV_DispatchThreadID)
     float4 c = g_Source[id.xy];
     c.a = 1.0;
     g_Color[id.xy] = c;
-    g_Luma[id.xy] = dot(c.rgb, kLumaWeights);
+    if (g_WriteLuma != 0u)
+        g_Luma[id.xy] = dot(c.rgb, kLumaWeights);
 }

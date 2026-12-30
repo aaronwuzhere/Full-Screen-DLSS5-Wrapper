@@ -34,6 +34,7 @@ enum class OptionId : std::uint8_t {
     NrAutoMask,
     NrUiCorrection,
     NrPasses,
+    Downscale,
     Sr,
     SrPreset,
     Mv,
@@ -102,7 +103,7 @@ struct OptionSpec
     ValueKind kind;
 };
 
-constexpr std::array<OptionSpec, 51> kSpecs{ {
+constexpr std::array<OptionSpec, 52> kSpecs{ {
     { L"help", OptionId::Help, ValueKind::Flag },
     { L"list-monitors", OptionId::ListMonitors, ValueKind::Flag },
     { L"monitor", OptionId::Monitor, ValueKind::MonitorSel },
@@ -117,6 +118,7 @@ constexpr std::array<OptionSpec, 51> kSpecs{ {
     { L"nr-skin", OptionId::NrSkin, ValueKind::Float },
     { L"nr-automask", OptionId::NrAutoMask, ValueKind::Bool },
     { L"nr-ui-correction", OptionId::NrUiCorrection, ValueKind::Bool },
+    { L"downscale", OptionId::Downscale, ValueKind::UInt },
     { L"sr", OptionId::Sr, ValueKind::Sr },
     { L"sr-preset", OptionId::SrPreset, ValueKind::UInt },
     { L"mv", OptionId::Mv, ValueKind::Motion },
@@ -313,6 +315,7 @@ struct ValidatedTuning
 
 struct ValidatedNumbers
 {
+    DownscaleFactor downscale;
     SrPreset srPreset;
     LevelIndex level;
     PassCount passes;
@@ -334,13 +337,14 @@ constexpr auto kDefaultSkin = SkinStrengthTag::Parse(-1.0f);
 constexpr auto kDefaultDepth = DepthValueTag::Parse(0.5f);
 constexpr auto kDefaultThreshold = FractionTag::Parse(0.5f);
 constexpr auto kDefaultPreset = NgxPresetTag::Parse(kShippedNgxPreset); // asking for the one the model has avoids its fallback warning
+constexpr auto kDefaultDownscale = DownscaleFactorTag::Parse(1);
 constexpr auto kDefaultSrPreset = SrPresetTag::Parse(0);
 constexpr auto kDefaultLevel = LevelIndexTag::Parse(1);
 constexpr auto kDefaultPasses = PassCountTag::Parse(1);
 constexpr auto kDefaultProjectId = ProjectIdText::Parse("5e9b2a44-7c31-4d0e-9f2b-8d3c1a6e7f10");
 static_assert(kDefaultIntensity.has_value() && kDefaultStrength.has_value() && kDefaultSkin.has_value());
 static_assert(kDefaultDepth.has_value() && kDefaultThreshold.has_value());
-static_assert(kDefaultPreset.has_value() && kDefaultSrPreset.has_value());
+static_assert(kDefaultPreset.has_value() && kDefaultDownscale.has_value() && kDefaultSrPreset.has_value());
 static_assert(kDefaultLevel.has_value() && kDefaultProjectId.has_value() && kDefaultPasses.has_value());
 
 } // namespace
@@ -363,6 +367,7 @@ Options DefaultOptions() noexcept
         true,
         NrTuning{ *kDefaultPreset, *kDefaultIntensity, NrStyle::Standard, *kDefaultStrength, *kDefaultStrength, *kDefaultSkin, true, true },
         *kDefaultPasses,
+        *kDefaultDownscale,
         SrMode::Auto,
         *kDefaultSrPreset,
         MotionBackend::BuiltIn,
@@ -471,12 +476,15 @@ Result<Options, OptionsError> ParseOptionsFrom(std::span<const std::wstring_view
                     return ScaleOf(list, OptionId::MvScaleY, d.mvScaleY).transform([&](const std::optional<MotionScale>& y) { return ValidatedScales{ x, y }; });
                 });
             };
-            return Validated(list, OptionId::SrPreset, d.srPreset, SrPresetTag::Parse).and_then([&](SrPreset srPreset) {
-                return Validated(list, OptionId::MvLevel, d.motionFinestLevel, LevelIndexTag::Parse).and_then([&](LevelIndex level) {
-                    return Validated(list, OptionId::NrPasses, d.nrPasses, PassCountTag::Parse).and_then([&](PassCount passes) {
-                        return Validated(list, OptionId::DepthValue, d.depthValue, DepthValueTag::Parse).and_then([&](DepthValue depth) {
-                            return Validated(list, OptionId::ResetThreshold, d.resetThreshold, FractionTag::Parse).and_then([&](Fraction threshold) {
-                                return ScalesOf(list, d).transform([&](const ValidatedScales& scales) { return ValidatedNumbers{ srPreset, level, passes, depth, threshold, scales.x, scales.y }; });
+            return Validated(list, OptionId::Downscale, d.downscale, DownscaleFactorTag::Parse).and_then([&](DownscaleFactor downscale) {
+                return Validated(list, OptionId::SrPreset, d.srPreset, SrPresetTag::Parse).and_then([&](SrPreset srPreset) {
+                    return Validated(list, OptionId::MvLevel, d.motionFinestLevel, LevelIndexTag::Parse).and_then([&](LevelIndex level) {
+                        return Validated(list, OptionId::NrPasses, d.nrPasses, PassCountTag::Parse).and_then([&](PassCount passes) {
+                            return Validated(list, OptionId::DepthValue, d.depthValue, DepthValueTag::Parse).and_then([&](DepthValue depth) {
+                                return Validated(list, OptionId::ResetThreshold, d.resetThreshold, FractionTag::Parse).and_then([&](Fraction threshold) {
+                                    return ScalesOf(list, d).transform(
+                                        [&](const ValidatedScales& scales) { return ValidatedNumbers{ downscale, srPreset, level, passes, depth, threshold, scales.x, scales.y }; });
+                                });
                             });
                         });
                     });
@@ -527,6 +535,7 @@ Result<Options, OptionsError> ParseOptionsFrom(std::span<const std::wstring_view
                 ValueOr(list, OptionId::Nr, d.neuralRendering),
                 tuning,
                 n.passes,
+                n.downscale,
                 ValueOr(list, OptionId::Sr, d.sr),
                 n.srPreset,
                 ValueOr(list, OptionId::Mv, d.motion),

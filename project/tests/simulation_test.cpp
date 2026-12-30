@@ -16,27 +16,31 @@ using namespace interior;
     const auto h = PixelCountTag::Parse(proptest::DrawBetween(rng, 64, 1024));
     REQUIRE(w.has_value() && h.has_value());
     const Extent source{ *w, *h };
+    const DownscaleFactor downscale = *DownscaleFactorTag::Parse(proptest::DrawBetween(rng, 1, 4));
+    const Extent work = Downscaled(source, downscale);
+    const bool sr = proptest::DrawBool(rng);
     const Options d = DefaultOptions();
-    const LevelCount levels = LevelCountFor(source);
-    const auto scale = ScaleTag::Parse(1.0f);
-    const auto flow = GridExtent(source, 1);
-    REQUIRE(scale.has_value() && flow.has_value());
+    const LevelCount levels = LevelCountFor(work);
+    const auto finest = LevelIndexTag::Parse(std::min(d.motionFinestLevel.Get(), levels.Get() - 1));
+    const auto scale = MotionScaleTag::Parse(1.0f);
+    const auto flow = GridExtent(work, 1);
+    REQUIRE(finest.has_value() && scale.has_value() && flow.has_value());
     const std::array<MotionBackend, 3> backends{ MotionBackend::BuiltIn, MotionBackend::NvOpticalFlow, MotionBackend::None };
     return SessionPlan{ source,
                         source,
-                        source,
-                        std::nullopt,
+                        work,
+                        sr ? std::optional<SrChoice>{ SrChoice{ SrQuality::Performance, work, source, d.srPreset, false } } : std::nullopt,
                         proptest::DrawBool(rng),
                         d.tuning,
                         d.nrPasses,
                         backends[proptest::DrawBelow(rng, 3)],
                         levels,
-                        d.motionFinestLevel,
+                        *finest,
                         GridSize::One,
                         PerfLevel::Medium,
                         *flow,
-                        MotionScaleTag::Of(*scale),
-                        MotionScaleTag::Of(*scale),
+                        *scale,
+                        *scale,
                         proptest::DrawBool(rng),
                         d.depthValue,
                         d.resetThreshold,

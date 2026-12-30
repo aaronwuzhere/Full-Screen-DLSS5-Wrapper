@@ -39,13 +39,18 @@ constexpr QualityOrder kUltraOrder{ SrQuality::UltraPerformance, SrQuality::Perf
 
 } // namespace
 
-bool WantsSuperResolution(const Options& options, const Extent& source, const Extent& target) noexcept
+Extent WorkingExtent(const Options& options, const Extent& source) noexcept
 {
-    static constexpr auto IsAutoUpscale = [] [[nodiscard]] (const Options& options, const Extent& source, const Extent& target) noexcept -> bool {
+    return options.neuralRendering ? Downscaled(source, options.downscale) : source;
+}
+
+bool WantsSuperResolution(const Options& options, const Extent& work, const Extent& target) noexcept
+{
+    static constexpr auto IsAutoUpscale = [] [[nodiscard]] (const Options& options, const Extent& work, const Extent& target) noexcept -> bool {
         static constexpr auto IsSameExtent = [] [[nodiscard]] (const Extent& a, const Extent& b) noexcept -> bool { return a == b; };
-        return options.sr == SrMode::Auto && !IsSameExtent(source, target);
+        return options.sr == SrMode::Auto && !IsSameExtent(work, target);
     };
-    return options.sr == SrMode::Dlaa || IsAutoUpscale(options, source, target);
+    return options.sr == SrMode::Dlaa || IsAutoUpscale(options, work, target);
 }
 
 std::optional<SrQuality> ChooseQuality(const QualityTable& table, const Extent& input, const Extent& output) noexcept
@@ -101,81 +106,63 @@ DisplayMode InitialDisplay(CompareMode compare) noexcept
 
 Result<SessionPlan, PlanError> PlanSession(const Options& options, const Geometry& geometry, const QualityTable& table) noexcept
 {
-    static constexpr auto ChooseSuperResolution = [] [[nodiscard]] (const Options& options, const Geometry& geometry,
-                                                                    const QualityTable& table) noexcept -> Result<std::optional<SrChoice>, PlanError> {
-        static constexpr auto RequiredSuperResolution = [] [[nodiscard]] (const Options& options, const Geometry& geometry,
-                                                                          const QualityTable& table) noexcept -> Result<std::optional<SrChoice>, PlanError> {
-            const std::optional<SrQuality> quality = ChooseQuality(table, geometry.sourceExtent, geometry.targetExtent);
-            if (!quality.has_value())
-                return Fail(PlanError::SuperResolutionCannotBridge);
-            return std::optional<SrChoice>{ SrChoice{ *quality, geometry.sourceExtent, geometry.targetExtent, options.srPreset, options.format == ColorFormat::Rgba16f } };
-        };
-        if (!WantsSuperResolution(options, geometry.sourceExtent, geometry.targetExtent))
-            return std::optional<SrChoice>{};
-        return RequiredSuperResolution(options, geometry, table);
+    // If DLSS SR cannot bridge work -> target (for example, pre-downscale 4x+ exceeds Ultra Performance's 3x
+    // range), fall back cleanly to bilinear presentation rather than failing session startup.
+    static constexpr auto ChooseSuperResolution = [] [[nodiscard]] (const Options& options, const Extent& work, const Extent& target, const QualityTable& table) noexcept -> std::optional<SrChoice> {
+        if (!WantsSuperResolution(options, work, target))
+            return std::nullopt;
+        return ChooseQuality(table, work, target).transform([&](SrQuality quality) { return SrChoice{ quality, work, target, options.srPreset, options.format == ColorFormat::Rgba16f }; });
     };
 
-    static constexpr auto WorkExtent = [] [[nodiscard]] (const std::optional<SrChoice>& sr, const Extent& source) noexcept -> Extent { return sr.has_value() ? sr->output : source; };
-
-    static constexpr auto WithScales = [] [[nodiscard]] (const Options& o, const Geometry& g, const std::optional<SrChoice>& sr, const Extent& work,
-                                                         const Extent& flow) noexcept -> Result<SessionPlan, PlanError> {
-        static constexpr auto ScaleBetween = [] [[nodiscard]] (PixelCount work, PixelCount source) noexcept -> Result<Scale, PlanError> {
-            return ScaleTag::Parse(static_cast<float>(work.Get()) / static_cast<float>(source.Get())).transform_error([](UnitError) { return PlanError::ScaleOutOfRange; });
+    static constexpr auto Assemble = [] [[nodiscard]] (const Options& o, const Geometry& g, const std::optional<SrChoice>& sr, const Extent& work, const Extent& flow) noexcept -> SessionPlan {
+        static constexpr auto WantsCursor = [] [[nodiscard]] (const Options& options, const Geometry& geometry) noexcept -> bool {
+            switch (options.cursor)
+            {
+            case CursorMode::On: return true;
+            case CursorMode::Off: return false;
+            case CursorMode::Auto: return !IsSameRect(geometry.sourceRect, geometry.targetRect);
+            }
+            return false;
         };
 
-        static constexpr auto Assemble = [] [[nodiscard]] (const Options& o, const Geometry& g, const std::optional<SrChoice>& sr, const Extent& work, const Extent& flow, Scale scaleX,
-                                                           Scale scaleY) noexcept -> SessionPlan {
-            static constexpr auto WantsCursor = [] [[nodiscard]] (const Options& options, const Geometry& geometry) noexcept -> bool {
-                switch (options.cursor)
-                {
-                case CursorMode::On: return true;
-                case CursorMode::Off: return false;
-                case CursorMode::Auto: return !IsSameRect(geometry.sourceRect, geometry.targetRect);
-                }
-                return false;
-            };
-
-            static constexpr auto ClampedFinest = [] [[nodiscard]] (LevelIndex requested, LevelCount levels) noexcept -> LevelIndex {
-                const Result<LevelIndex, UnitError> clamped = LevelIndexTag::Parse(std::min(requested.Get(), levels.Get() - 1));
-                ENSURE(clamped.has_value());
-                return *clamped;
-            };
-
-            // The model is told how far a motion vector reaches at its own working size, which is the ratio between
-            // that size and the captured one. An operator who asks for a scale of their own is given it instead.
-            static constexpr auto ChosenScale = [] [[nodiscard]] (const std::optional<MotionScale>& asked, Scale ratio) noexcept -> MotionScale { return asked.value_or(MotionScaleTag::Of(ratio)); };
-            const LevelCount levels = LevelCountFor(g.sourceExtent);
-            return SessionPlan{ g.sourceExtent,
-                                g.targetExtent,
-                                work,
-                                sr,
-                                o.neuralRendering,
-                                o.tuning,
-                                o.nrPasses,
-                                o.motion,
-                                levels,
-                                ClampedFinest(o.motionFinestLevel, levels),
-                                o.nvofGrid,
-                                o.nvofPerf,
-                                flow,
-                                ChosenScale(o.mvScaleX, scaleX),
-                                ChosenScale(o.mvScaleY, scaleY),
-                                o.depthInverted,
-                                o.depthValue,
-                                o.resetThreshold,
-                                o.format,
-                                InitialDisplay(o.compare),
-                                WantsCursor(o, g),
-                                o.vsync };
+        static constexpr auto ClampedFinest = [] [[nodiscard]] (LevelIndex requested, LevelCount levels) noexcept -> LevelIndex {
+            const Result<LevelIndex, UnitError> clamped = LevelIndexTag::Parse(std::min(requested.Get(), levels.Get() - 1));
+            ENSURE(clamped.has_value());
+            return *clamped;
         };
-        return ScaleBetween(work.width, g.sourceExtent.width).and_then([&](Scale scaleX) {
-            return ScaleBetween(work.height, g.sourceExtent.height).transform([&](Scale scaleY) { return Assemble(o, g, sr, work, flow, scaleX, scaleY); });
-        });
+
+        // Motion vectors are computed at the working size and measured in working-size pixels, so the default
+        // scale is 1.0; an explicit operator override is passed through unchanged.
+        static constexpr auto kUnitScale = MotionScaleTag::Parse(1.0f);
+        static_assert(kUnitScale.has_value());
+        const LevelCount levels = LevelCountFor(work);
+        return SessionPlan{ g.sourceExtent,
+                            g.targetExtent,
+                            work,
+                            sr,
+                            o.neuralRendering,
+                            o.tuning,
+                            o.nrPasses,
+                            o.motion,
+                            levels,
+                            ClampedFinest(o.motionFinestLevel, levels),
+                            o.nvofGrid,
+                            o.nvofPerf,
+                            flow,
+                            o.mvScaleX.value_or(*kUnitScale),
+                            o.mvScaleY.value_or(*kUnitScale),
+                            o.depthInverted,
+                            o.depthValue,
+                            o.resetThreshold,
+                            o.format,
+                            InitialDisplay(o.compare),
+                            WantsCursor(o, g),
+                            o.vsync };
     };
-    return ChooseSuperResolution(options, geometry, table).and_then([&](const std::optional<SrChoice>& sr) {
-        return GridExtent(geometry.sourceExtent, GridCells(options.nvofGrid)).transform_error([](PyramidError) { return PlanError::Arithmetic; }).and_then([&](const Extent& flow) {
-            return WithScales(options, geometry, sr, WorkExtent(sr, geometry.sourceExtent), flow);
-        });
+    const Extent work = WorkingExtent(options, geometry.sourceExtent);
+    const std::optional<SrChoice> sr = ChooseSuperResolution(options, work, geometry.targetExtent, table);
+    return GridExtent(work, GridCells(options.nvofGrid)).transform_error([](PyramidError) { return PlanError::Arithmetic; }).transform([&](const Extent& flow) {
+        return Assemble(options, geometry, sr, work, flow);
     });
 }
 
@@ -183,8 +170,6 @@ std::string_view Describe(PlanError error) noexcept
 {
     switch (error)
     {
-    case PlanError::SuperResolutionCannotBridge: return "DLSS cannot scale between the source and target sizes; pass --sr off to scale bilinearly";
-    case PlanError::ScaleOutOfRange: return "the target is too many times larger than the source";
     case PlanError::Arithmetic: return "arithmetic overflow while planning";
     case PlanError::Levels: return "no usable pyramid level";
     }

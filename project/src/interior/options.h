@@ -67,6 +67,7 @@ struct Options
     bool neuralRendering;
     NrTuning tuning;
     PassCount nrPasses; // how many times a frame the model runs on its own output
+    DownscaleFactor downscale;
     SrMode sr;
     SrPreset srPreset;
     MotionBackend motion;
@@ -75,7 +76,7 @@ struct Options
     PerfLevel nvofPerf;
     DepthValue depthValue;
     bool depthInverted;
-    std::optional<MotionScale> mvScaleX; // nothing means the ratio between the model's size and the capture's
+    std::optional<MotionScale> mvScaleX; // nothing means 1.0 (motion vectors are computed at the working size)
     std::optional<MotionScale> mvScaleY;
     Fraction resetThreshold;
     CursorMode cursor;

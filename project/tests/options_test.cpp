@@ -256,6 +256,7 @@ constexpr std::array<std::pair<std::wstring_view, bool>, 8> kSpellings{
     base.tuning.skinStructure = *SkinStrengthTag::Parse(1.8f);
     base.tuning.style = NrStyle::Cinematic;
     base.nrPasses = *PassCountTag::Parse(3u);
+    base.downscale = *DownscaleFactorTag::Parse(2u);
     base.mvScaleX = *MotionScaleTag::Parse(-2.0f);
     base.mvScaleY = *MotionScaleTag::Parse(-3.0f);
     base.ngxAppId = *NgxAppIdTag::Parse(0x1234u);
@@ -264,6 +265,20 @@ constexpr std::array<std::pair<std::wstring_view, bool>, 8> kSpellings{
     base.topmost = true;
     base.debugLayer = true;
     return base;
+}
+
+[[nodiscard]] bool DownscaleOptionRoundTripsAndRejectsOutOfRange(infra::RngState& rng) noexcept
+{
+    const std::uint32_t valid = proptest::DrawBetween(rng, 1, kMaxDownscale);
+    const std::wstring flag = L"--downscale=" + std::to_wstring(valid);
+    const std::array<std::wstring_view, 1> okArgs{ flag };
+    const auto ok = ParseOptions(okArgs);
+    const std::array<std::wstring_view, 1> zeroArgs{ L"--downscale=0" };
+    const std::array<std::wstring_view, 1> highArgs{ L"--downscale=9" };
+    const auto zero = ParseOptions(zeroArgs);
+    const auto high = ParseOptions(highArgs);
+    return DefaultOptions().downscale.Get() == 1u && ok.has_value() && ok->downscale.Get() == valid && !zero.has_value() && zero.error().kind == OptionsErrorKind::ValueOutOfRange &&
+           !high.has_value() && high.error().kind == OptionsErrorKind::ValueOutOfRange;
 }
 
 [[nodiscard]] bool EmptyArgumentsPreserveBaselineOptions(infra::RngState&) noexcept
@@ -279,8 +294,8 @@ constexpr std::array<std::pair<std::wstring_view, bool>, 8> kSpellings{
     const std::array<std::wstring_view, 2> args{ L"--nr=on", L"--nr-local-tone=1.6" };
     const auto parsed = ParseOptionsFrom(args, base);
     return parsed.has_value() && parsed->neuralRendering && std::fabs(parsed->tuning.localTone.Get() - 1.6f) < 1e-5f && parsed->tuning.intensity == base.tuning.intensity &&
-           parsed->tuning.localStructure == base.tuning.localStructure && parsed->tuning.skinStructure == base.tuning.skinStructure && parsed->compare == base.compare &&
-           parsed->logLevel == base.logLevel && parsed->mvScaleX == base.mvScaleX && parsed->mvScaleY == base.mvScaleY && parsed->ngxAppId == base.ngxAppId;
+           parsed->tuning.localStructure == base.tuning.localStructure && parsed->tuning.skinStructure == base.tuning.skinStructure && parsed->downscale == base.downscale &&
+           parsed->compare == base.compare && parsed->logLevel == base.logLevel && parsed->mvScaleX == base.mvScaleX && parsed->mvScaleY == base.mvScaleY && parsed->ngxAppId == base.ngxAppId;
 }
 
 [[nodiscard]] bool CliMonitorWindowAndTargetReconcileAgainstBaseline(infra::RngState&) noexcept
@@ -317,6 +332,7 @@ std::uint32_t OptionsSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("--nr-intensity refuses what is outside it", seed, 1, IntensityRefusesWhatIsOutsideIt));
     failures += Failures(proptest::ForAll("--nr-passes accepts any count from one", seed, 100, PassesAcceptAnyCountFromOne));
     failures += Failures(proptest::ForAll("--nr-passes refuses zero", seed, 1, PassesRefuseZero));
+    failures += Failures(proptest::ForAll("--downscale round-trips 1..8 and rejects out of range", seed, 40, DownscaleOptionRoundTripsAndRejectsOutOfRange));
     failures += Failures(proptest::ForAll("--nr-local-tone accepts every finite value", seed, 300, StrengthAcceptsEveryFiniteValue));
     failures += Failures(proptest::ForAll("--nr-intensity refuses what is not a number", seed, 1, IntensityRefusesWhatIsNotANumber));
     failures += Failures(proptest::ForAll("--mv-scale-x accepts every finite value", seed, 300, MotionScaleAcceptsEveryFiniteValue));

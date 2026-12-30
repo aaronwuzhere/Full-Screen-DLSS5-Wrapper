@@ -1265,7 +1265,7 @@ Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice devic
                                                                        ID3D12Resource* canvas) noexcept -> TableResult {
                     static constexpr auto WithDepth = [] [[nodiscard]] (const ResourceTable& t, const GpuDevice& d, const SessionPlan& plan) noexcept -> TableResult {
                         static constexpr auto DepthRequest = [] [[nodiscard]] (const SessionPlan& plan) noexcept -> TextureRequest {
-                            return TextureRequest{ plan.source, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, L"Constant depth plane" };
+                            return TextureRequest{ plan.work, DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET, L"Constant depth plane" };
                         };
                         return CreateClearableTexture(d, DepthRequest(plan), plan.depth.Get()).transform([&](const Texture& texture) {
                             return WithResource(t, SimpleId(ResourceKind::Depth), texture.resource);
@@ -1274,11 +1274,16 @@ Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice devic
                     return TableResult(WithResource(t, SimpleId(ResourceKind::Canvas), canvas))
                         .and_then([&](const ResourceTable& n) { return WithTexture(n, d, SimpleId(ResourceKind::ModelColor), UavRequest(plan.source, model, L"Model colour")); })
                         .and_then([&](const ResourceTable& n) { return WithDepth(n, d, plan); })
-                        .and_then(
-                            [&](const ResourceTable& n) { return WithTexture(n, d, SimpleId(ResourceKind::MotionVectors), UavRequest(plan.source, DXGI_FORMAT_R16G16_FLOAT, L"Motion vectors")); });
+                        .and_then([&](const ResourceTable& n) { return WithTexture(n, d, SimpleId(ResourceKind::MotionVectors), UavRequest(plan.work, DXGI_FORMAT_R16G16_FLOAT, L"Motion vectors")); });
                 };
 
                 static constexpr auto ModelOutputs = [] [[nodiscard]] (const ResourceTable& t, const GpuDevice& d, const SessionPlan& plan, DXGI_FORMAT model) noexcept -> TableResult {
+                    static constexpr auto WorkColorRequest = [] [[nodiscard]] (const SessionPlan& plan, DXGI_FORMAT model) noexcept -> std::optional<TextureRequest> {
+                        if (plan.work == plan.source)
+                            return std::nullopt;
+                        return UavRequest(plan.work, model, L"Downscaled model colour");
+                    };
+
                     static constexpr auto SrOutputRequest = [] [[nodiscard]] (const SessionPlan& plan, DXGI_FORMAT model) noexcept -> std::optional<TextureRequest> {
                         if (!plan.superResolution.has_value())
                             return std::nullopt;
@@ -1314,7 +1319,8 @@ Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice devic
                             return t;
                         return WithTexture(t, d, id, *r);
                     };
-                    return WithOptionalTexture(t, d, SimpleId(ResourceKind::SrOutput), SrOutputRequest(plan, model))
+                    return WithOptionalTexture(t, d, SimpleId(ResourceKind::WorkColor), WorkColorRequest(plan, model))
+                        .and_then([&](const ResourceTable& n) { return WithOptionalTexture(n, d, SimpleId(ResourceKind::SrOutput), SrOutputRequest(plan, model)); })
                         .and_then([&](const ResourceTable& n) { return WithOptionalTexture(n, d, SimpleId(ResourceKind::NrOutput), NrOutputRequest(plan, model)); })
                         .and_then([&](const ResourceTable& n) { return WithOptionalTexture(n, d, interior::NrPassId(*kZeroSet), NrPassRequest(plan, model)); })
                         .and_then([&](const ResourceTable& n) { return WithOptionalTexture(n, d, interior::NrPassId(*kOneSet), NrPassRequest(plan, model)); })
@@ -1495,7 +1501,7 @@ Result<RealEnvironment, Error> CreateEnvironment(HeldFiles held, GpuDevice devic
         return infra::ForEach(ours, Status<Error>{}, [](HWND window) { return UncoverWindow(window); });
     };
     const std::array<HWND, 2> ours = OurWindows(window, panel);
-    return interior::LevelExtentsOf(plan.source, plan.levels).transform_error(FromPyramid).and_then([&](const interior::LevelExtents& extents) {
+    return interior::LevelExtentsOf(plan.work, plan.levels).transform_error(FromPyramid).and_then([&](const interior::LevelExtents& extents) {
         return AssembledGpu(std::move(device), plan, geometry, window.handle.get(), settings, extents, Asked(ours, settings.asksToBeLeftOut))
             .and_then([&](Gpu gpu) { return Uncovered(gpu, settings, Present(ours)).transform([&] { return std::move(gpu); }); })
             .and_then([&](Gpu gpu) { return Started(std::move(gpu), std::move(runtime), plan); })

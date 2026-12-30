@@ -109,6 +109,7 @@ using namespace interior;
         target,
         adapter,
         static_cast<ColorFormat>(proptest::DrawBelow(rng, 2)),
+        DownscaleFactorTag::Parse(proptest::DrawBetween(rng, 1, kMaxDownscale)).value_or(defaults.downscale),
         static_cast<SrMode>(proptest::DrawBelow(rng, 3)),
         SrPresetTag::Parse(proptest::DrawBelow(rng, kMaxSrPreset + 1)).value_or(defaults.srPreset),
         static_cast<MotionBackend>(proptest::DrawBelow(rng, 3)),
@@ -141,6 +142,7 @@ using namespace interior;
                            options.target,
                            options.adapter,
                            options.format,
+                           options.downscale,
                            options.sr,
                            options.srPreset,
                            options.motion,
@@ -284,9 +286,9 @@ using namespace interior;
         return false;
     return !f3->live.neuralRendering && f3->live.tuning.intensity.Get() == 0.75f && f3->live.tuning.style == NrStyle::Cinematic && f3->live.tuning.skinStructure.Get() == -1.0f &&
            f3->live.passes.Get() == 2u && f3->display == DisplayMode::Split && f3->split.Get() == 0.4f && f3->source.kind == MonitorSelectionKind::Index && f3->source.index.Get() == 2u &&
-           f3->target.has_value() && f3->target->Get() == 1u && !f3->adapter.has_value() && f3->format == ColorFormat::Rgba16f && f3->sr == SrMode::Dlaa && f3->srPreset.Get() == 3u &&
-           f3->nvofGrid == GridSize::Four && f3->nvofPerf == PerfLevel::Fast && f3->cursor == CursorMode::Off && f3->logLevel == LogLevel::Warn && f3->indicator && f3->captureAllParameters &&
-           !f3->captureCursor && f3->sweeps[0] == (SweepAxis{ true, 4u }) && f3->sweeps[4] == (SweepAxis{ true, 1u }) && f3->captureFolder.Get() == L"C:\\Shots Folder";
+           f3->target.has_value() && f3->target->Get() == 1u && !f3->adapter.has_value() && f3->format == ColorFormat::Rgba16f && f3->downscale.Get() == 1u && f3->sr == SrMode::Dlaa &&
+           f3->srPreset.Get() == 3u && f3->nvofGrid == GridSize::Four && f3->nvofPerf == PerfLevel::Fast && f3->cursor == CursorMode::Off && f3->logLevel == LogLevel::Warn && f3->indicator &&
+           f3->captureAllParameters && !f3->captureCursor && f3->sweeps[0] == (SweepAxis{ true, 4u }) && f3->sweeps[4] == (SweepAxis{ true, 1u }) && f3->captureFolder.Get() == L"C:\\Shots Folder";
 }
 
 [[nodiscard]] bool MalformedInputsReportExactErrors(infra::RngState&) noexcept
@@ -297,7 +299,7 @@ using namespace interior;
     PresetBank bank{};
     bank[0] = sample;
     const PresetFileText oneSlot = SerializePresets(bank);
-    const auto dupText = infra::Formatted<4096>("{}{}", oneSlot.Get(), oneSlot.Get().substr(std::string_view("dscreen-presets-v1\n").size()));
+    const auto dupText = infra::Formatted<4096>("{}{}", oneSlot.Get(), oneSlot.Get().substr(std::string_view("dscreen-presets-v2\n").size()));
     const auto dupErr = ParsePresets(dupText.Get());
 
     constexpr std::string_view kBadSlot = "dscreen-presets-v1\nF13 a b\n";
@@ -315,6 +317,13 @@ using namespace interior;
                                             "log-level=info capture-border=on topmost=on redirection-bitmap=off debug-layer=off indicator=off cubin-cache=on "
                                             "all-parameters=off capture-cursor=off sweep-intensity=off:3 sweep-structure=off:3 sweep-tone=off:3 sweep-skin=off:3 "
                                             "sweep-style=off:1 sweep-mask=off:1 sweep-passes=off:3 capture-folder=-\n");
+    const auto badDownscaleErr = ParsePresets("dscreen-presets-v2\n"
+                                              "F1 nr=on preset=0 intensity=1 style=standard local-structure=1 local-tone=1 skin=-1 automask=on ui-correction=off passes=1 "
+                                              "depth-inverted=off mv-scale-x=1 mv-scale-y=1 vsync=on reset-threshold=0 depth=1 display=processed split=0.5 source=primary "
+                                              "target=- adapter=- format=rgba8 sr=auto sr-preset=0 motion=builtin mv-level=0 nvof-grid=4 nvof-perf=slow cursor=auto "
+                                              "log-level=info capture-border=on topmost=on redirection-bitmap=off debug-layer=off indicator=off cubin-cache=on "
+                                              "all-parameters=off capture-cursor=off sweep-intensity=off:3 sweep-structure=off:3 sweep-tone=off:3 sweep-skin=off:3 "
+                                              "sweep-style=off:1 sweep-mask=off:1 sweep-passes=off:3 capture-folder=- downscale=0\n");
     const auto badEscapeErr = ParsePresets("dscreen-presets-v1\n"
                                            "F1 nr=on preset=0 intensity=1 style=standard local-structure=1 local-tone=1 skin=-1 automask=on ui-correction=off passes=1 "
                                            "depth-inverted=off mv-scale-x=1 mv-scale-y=1 vsync=on reset-threshold=0 depth=1 display=processed split=0.5 source=primary "
@@ -333,7 +342,8 @@ using namespace interior;
 
     return !emptyErr.has_value() && emptyErr.error().kind == PresetParseErrorKind::MissingHeader && !headerErr.has_value() && headerErr.error().kind == PresetParseErrorKind::UnknownHeader &&
            headerErr.error().line.Get() == 1u && !dupErr.has_value() && dupErr.error().kind == PresetParseErrorKind::DuplicateSlot && dupErr.error().line.Get() == 3u && !badSlotErr.has_value() &&
-           badSlotErr.error().kind == PresetParseErrorKind::InvalidSlot && !outOfRangeErr.has_value() && outOfRangeErr.error().kind == PresetParseErrorKind::OutOfRange && !badEscapeErr.has_value() &&
+           badSlotErr.error().kind == PresetParseErrorKind::InvalidSlot && !outOfRangeErr.has_value() && outOfRangeErr.error().kind == PresetParseErrorKind::OutOfRange &&
+           !badDownscaleErr.has_value() && badDownscaleErr.error().kind == PresetParseErrorKind::OutOfRange && !badEscapeErr.has_value() &&
            badEscapeErr.error().kind == PresetParseErrorKind::InvalidValue && !targetWithAllErr.has_value() && targetWithAllErr.error().kind == PresetParseErrorKind::InvalidValue &&
            !shortErr.has_value() && shortErr.error().kind == PresetParseErrorKind::MalformedEntry && !Describe(PresetParseErrorKind::OutOfRange).empty();
 }
@@ -381,18 +391,26 @@ using namespace interior;
     const SurfaceSettings surface{ next.cursor, next.captureBorder, true, true, next.logLevel };
     const PresetSettings updated = UpdatedLivePreset(saved, next.live, next.display, next.split, surface);
     return roundTripped == saved && updated.live == next.live && updated.display == next.display && updated.split == next.split && updated.cursor == next.cursor && updated.logLevel == next.logLevel &&
-           updated.captureBorder == next.captureBorder && updated.source == saved.source && updated.captureFolder == saved.captureFolder && updated.sweeps == saved.sweeps;
+           updated.captureBorder == next.captureBorder && updated.source == saved.source && updated.downscale == saved.downscale && updated.captureFolder == saved.captureFolder &&
+           updated.sweeps == saved.sweeps;
 }
 
 [[nodiscard]] bool MalformedStartupInputsReportExactErrorsAndPathsMatch(infra::RngState&) noexcept
 {
     const StartupFileText valid = SerializeStartupState(StartupState{ .settings = SampleSettings(), .active = PresetSlotTag::Parse(0u).value_or(*PresetSlotTag::Parse(0u)) });
-    const std::string_view entryLine = valid.Get().substr(std::string_view("dscreen-settings-v1\n").size());
+    const std::string_view entryLine = valid.Get().substr(std::string_view("dscreen-settings-v2\n").size());
     const auto dupText = infra::Formatted<3072>("{}{}", valid.Get(), entryLine);
     const auto emptyErr = ParseStartupState("  # comment\n");
-    const auto headerErr = ParseStartupState("dscreen-presets-v1\n");
-    const auto missingEntryErr = ParseStartupState("dscreen-settings-v1\n");
+    const auto headerErr = ParseStartupState("dscreen-presets-v2\n");
+    const auto missingEntryErr = ParseStartupState("dscreen-settings-v2\n");
     const auto dupErr = ParseStartupState(dupText.Get());
+    const auto v1Ok = ParseStartupState("dscreen-settings-v1\n"
+                                        "active=- nr=on preset=0 intensity=1 style=standard local-structure=1 local-tone=1 skin=-1 automask=on ui-correction=off passes=1 "
+                                        "depth-inverted=off mv-scale-x=1 mv-scale-y=1 vsync=on reset-threshold=0 depth=1 display=processed split=0.5 source=primary "
+                                        "target=- adapter=- format=rgba8 sr=auto sr-preset=0 motion=builtin mv-level=0 nvof-grid=4 nvof-perf=slow cursor=auto "
+                                        "log-level=info capture-border=on topmost=on redirection-bitmap=off debug-layer=off indicator=off cubin-cache=on "
+                                        "all-parameters=off capture-cursor=off sweep-intensity=off:3 sweep-structure=off:3 sweep-tone=off:3 sweep-skin=off:3 "
+                                        "sweep-style=off:1 sweep-mask=off:1 sweep-passes=off:3 capture-folder=-\n");
     const auto badActiveErr = ParseStartupState("dscreen-settings-v1\n"
                                                 "active=F13 nr=on preset=0 intensity=1 style=standard local-structure=1 local-tone=1 skin=-1 automask=on ui-correction=off passes=1 "
                                                 "depth-inverted=off mv-scale-x=1 mv-scale-y=1 vsync=on reset-threshold=0 depth=1 display=processed split=0.5 source=primary "
@@ -410,8 +428,9 @@ using namespace interior;
     constexpr std::wstring_view expectedTmp = L"C:\\Tools\\" DSCREEN_WIDE(DSCREEN_FILE_STEM) L"-settings.cfg.tmp";
     return !emptyErr.has_value() && emptyErr.error().kind == PresetParseErrorKind::MissingHeader && !headerErr.has_value() && headerErr.error().kind == PresetParseErrorKind::UnknownHeader &&
            !missingEntryErr.has_value() && missingEntryErr.error().kind == PresetParseErrorKind::MalformedEntry && !dupErr.has_value() && dupErr.error().kind == PresetParseErrorKind::MalformedEntry &&
-           dupErr.error().line.Get() == 3u && !badActiveErr.has_value() && badActiveErr.error().kind == PresetParseErrorKind::InvalidSlot && p1.has_value() && p2.has_value() && tmp.has_value() &&
-           p1->Get() == expectedCfg && p2->Get() == expectedCfg && tmp->Get() == expectedTmp && def.split.Get() == 0.5f && def.captureFolder == dirNoSlash && def.sweeps == DefaultSweepSpec();
+           dupErr.error().line.Get() == 3u && v1Ok.has_value() && v1Ok->settings.downscale.Get() == 1u && !badActiveErr.has_value() && badActiveErr.error().kind == PresetParseErrorKind::InvalidSlot &&
+           p1.has_value() && p2.has_value() && tmp.has_value() && p1->Get() == expectedCfg && p2->Get() == expectedCfg && tmp->Get() == expectedTmp && def.split.Get() == 0.5f &&
+           def.downscale.Get() == 1u && def.captureFolder == dirNoSlash && def.sweeps == DefaultSweepSpec();
 }
 
 } // namespace

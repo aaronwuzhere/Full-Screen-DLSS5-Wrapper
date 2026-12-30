@@ -14,6 +14,7 @@ constexpr std::uint32_t kCoarsestLevel = 5;
 constexpr std::uint32_t kGroupSize = 8;
 
 [[nodiscard]] Extent Halved(const Extent& extent) noexcept;
+[[nodiscard]] Extent Downscaled(const Extent& source, DownscaleFactor factor) noexcept;
 [[nodiscard]] LevelCount LevelCountFor(const Extent& source) noexcept;
 [[nodiscard]] Result<LevelExtents, PyramidError> LevelExtentsOf(const Extent& source, LevelCount levels) noexcept;
 [[nodiscard]] Result<ThreadGroups, PyramidError> GroupsFor(const Extent& extent) noexcept;

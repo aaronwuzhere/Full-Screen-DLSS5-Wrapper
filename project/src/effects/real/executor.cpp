@@ -198,9 +198,7 @@ Result<interior::FenceValue, Error> ExecuteSteps(const Gpu& gpu, const FrameCont
             };
 
             static constexpr auto WithIo = [] [[nodiscard]] (const interior::EvaluateNr& e, const interior::ResourceId& color, const interior::ResourceId& output) noexcept -> interior::EvaluateNr {
-                return interior::EvaluateNr{
-                    interior::ModelIo{ color, e.io.depth, e.io.motionVectors, output }, e.work, e.guide, e.mvScaleX, e.mvScaleY, e.reset, e.depthInverted, e.tuning, e.passes
-                };
+                return interior::EvaluateNr{ interior::ModelIo{ color, e.io.depth, e.io.motionVectors, output }, e.work, e.mvScaleX, e.mvScaleY, e.reset, e.depthInverted, e.tuning, e.passes };
             };
 
             static constexpr auto Moved = [] [[nodiscard]] (const Gpu& gpu, const interior::ResourceId& id, interior::ResourceState from, interior::ResourceState to) noexcept -> infra::Status<Error> {

@@ -16,6 +16,7 @@ struct Track
     Com<IMFSinkWriter> writer;
     DWORD stream;
     interior::FilePath file;
+    FrameSize size;
 };
 
 struct Tracks

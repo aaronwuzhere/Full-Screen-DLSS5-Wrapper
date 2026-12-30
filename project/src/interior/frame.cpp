@@ -68,14 +68,26 @@ static_assert(kZeroLevel.has_value() && kZeroSet.has_value() && kZeroBuffer.has_
 
 // --- phase two: models ------------------------------------------------------------------------
 
-[[nodiscard]] ResourceKind ColorSourceOf(const SessionPlan& plan) noexcept
+[[nodiscard]] bool IsDownscaled(const SessionPlan& plan) noexcept
 {
-    return plan.superResolution.has_value() ? ResourceKind::SrOutput : ResourceKind::ModelColor;
+    return plan.work != plan.source;
+}
+
+[[nodiscard]] ResourceKind WorkInputOf(const SessionPlan& plan) noexcept
+{
+    return IsDownscaled(plan) ? ResourceKind::WorkColor : ResourceKind::ModelColor;
+}
+
+[[nodiscard]] bool RunsSuperResolution(const SessionPlan& plan, bool neuralRendering) noexcept
+{
+    return plan.superResolution.has_value() && (neuralRendering || !IsDownscaled(plan));
 }
 
 [[nodiscard]] ResourceKind DisplaySourceOf(const SessionPlan& plan, bool neuralRendering) noexcept
 {
-    return neuralRendering ? ResourceKind::NrOutput : ColorSourceOf(plan);
+    if (RunsSuperResolution(plan, neuralRendering))
+        return ResourceKind::SrOutput;
+    return neuralRendering ? ResourceKind::NrOutput : ResourceKind::ModelColor;
 }
 
 // --- blit and present --------------------------------------------------------------------------
@@ -146,6 +158,7 @@ std::size_t SlotOf(const ResourceId& id) noexcept
     case ResourceKind::StatsReadback: return 12 + id.slot.Get();
     case ResourceKind::Luma: return 14 + id.set.Get() * kMaxLevels + id.level.Get();
     case ResourceKind::Flow: return 30 + id.level.Get();
+    case ResourceKind::WorkColor: return 40;
     }
     return 0;
 }
@@ -323,17 +336,38 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
 
             static constexpr auto PhaseOne = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, const LevelExtents& extents, SetIndex set) noexcept -> BuildResult {
                 static constexpr auto ConvertSteps = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, SetIndex set) noexcept -> BuildResult {
-                    static constexpr auto ConvertDispatch = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, SetIndex set) noexcept -> BuildResult {
-                        static constexpr auto ConvertConstants = [] [[nodiscard]] (const Extent& e) noexcept -> Constants { return Consts({ e.width.Get(), e.height.Get(), 0u, 0u }, 4); };
-                        const Binding binding = Bind(SimpleId(ResourceKind::Canvas), std::nullopt, std::nullopt, SimpleId(ResourceKind::ModelColor), LumaId(set, *kZeroLevel));
-                        return EmitDispatch(b, PassId::Convert, binding, ConvertConstants(plan.source), plan.source);
+                    static constexpr auto ConvertDispatch = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, SetIndex set, bool writeLuma) noexcept -> BuildResult {
+                        static constexpr auto ConvertConstants = [] [[nodiscard]] (const Extent& e, bool write) noexcept -> Constants {
+                            return Consts({ e.width.Get(), e.height.Get(), write ? 1u : 0u, 0u }, 4);
+                        };
+                        const std::optional<ResourceId> luma = writeLuma ? std::optional<ResourceId>{ LumaId(set, *kZeroLevel) } : std::nullopt;
+                        const Binding binding = Bind(SimpleId(ResourceKind::Canvas), std::nullopt, std::nullopt, SimpleId(ResourceKind::ModelColor), luma);
+                        return EmitDispatch(b, PassId::Convert, binding, ConvertConstants(plan.source, writeLuma), plan.source);
+                    };
+
+                    static constexpr auto DownscaleSteps = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, SetIndex set) noexcept -> BuildResult {
+                        static constexpr auto DownscaleConstants = [] [[nodiscard]] (const Extent& dst, const Extent& src) noexcept -> Constants {
+                            return Consts({ dst.width.Get(), dst.height.Get(), src.width.Get(), src.height.Get() }, 4);
+                        };
+                        if (!IsDownscaled(plan))
+                            return b;
+                        const Binding binding = Bind(SimpleId(ResourceKind::ModelColor), std::nullopt, std::nullopt, SimpleId(ResourceKind::WorkColor), LumaId(set, *kZeroLevel));
+                        return MoveTo(b, SimpleId(ResourceKind::WorkColor), ResourceState::UnorderedAccess)
+                            .and_then([set](const Builder& n) { return MoveTo(n, LumaId(set, *kZeroLevel), ResourceState::UnorderedAccess); })
+                            .and_then([&](const Builder& n) { return EmitDispatch(n, PassId::DownscaleColor, binding, DownscaleConstants(plan.work, plan.source), plan.work); })
+                            .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::WorkColor), ResourceState::ShaderRead); });
+                    };
+                    const bool writeLuma = !IsDownscaled(plan);
+                    const auto prepareLuma = [set, writeLuma](const Builder& n) -> BuildResult {
+                        return writeLuma ? MoveTo(n, LumaId(set, *kZeroLevel), ResourceState::UnorderedAccess) : BuildResult(n);
                     };
                     return MoveTo(b, SimpleId(ResourceKind::Canvas), ResourceState::ShaderRead)
-                        .and_then([set](const Builder& n) { return MoveTo(n, LumaId(set, *kZeroLevel), ResourceState::UnorderedAccess); })
+                        .and_then(prepareLuma)
                         .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::ModelColor), ResourceState::UnorderedAccess); })
-                        .and_then([&plan, set](const Builder& n) { return ConvertDispatch(n, plan, set); })
+                        .and_then([&plan, set, writeLuma](const Builder& n) { return ConvertDispatch(n, plan, set, writeLuma); })
                         .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::Canvas), ResourceState::Common); })
-                        .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::ModelColor), ResourceState::ShaderRead); });
+                        .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::ModelColor), ResourceState::ShaderRead); })
+                        .and_then([&plan, set](const Builder& n) { return DownscaleSteps(n, plan, set); });
                 };
 
                 static constexpr auto MotionPhaseOne = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, const LevelExtents& extents, SetIndex set) noexcept -> BuildResult {
@@ -462,7 +496,7 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
                             .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::MotionVectors), ResourceState::UnorderedAccess); })
                             .and_then([&](const Builder& n) {
                                 return EmitDispatch(n, PassId::Finalize, Bind(std::nullopt, std::nullopt, FlowId(plan.finestLevel), SimpleId(ResourceKind::MotionVectors), std::nullopt),
-                                                    FinalizeConstants(finest, plan.source, scale), plan.source);
+                                                    FinalizeConstants(finest, plan.work, scale), plan.work);
                             })
                             .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::MotionVectors), ResourceState::ShaderRead); });
                     };
@@ -474,14 +508,13 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
 
                 static constexpr auto OpticalFlowPhaseTwo = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, bool hasPrevious) noexcept -> BuildResult {
                     static constexpr auto FlowToMvConstants = [] [[nodiscard]] (const SessionPlan& plan, float scale) noexcept -> Constants {
-                        return Consts({ plan.source.width.Get(), plan.source.height.Get(), plan.flowExtent.width.Get(), plan.flowExtent.height.Get(), GridCells(plan.nvofGrid), Bits(scale), 0u, 0u },
-                                      8);
+                        return Consts({ plan.work.width.Get(), plan.work.height.Get(), plan.flowExtent.width.Get(), plan.flowExtent.height.Get(), GridCells(plan.nvofGrid), Bits(scale), 0u, 0u }, 8);
                     };
                     return MoveTo(b, SimpleId(ResourceKind::OpticalFlowOutput), ResourceState::ShaderRead)
                         .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::MotionVectors), ResourceState::UnorderedAccess); })
                         .and_then([&](const Builder& n) {
                             return EmitDispatch(n, PassId::FlowToMv, Bind(SimpleId(ResourceKind::OpticalFlowOutput), std::nullopt, std::nullopt, SimpleId(ResourceKind::MotionVectors), std::nullopt),
-                                                FlowToMvConstants(plan, hasPrevious ? 1.0f : 0.0f), plan.source);
+                                                FlowToMvConstants(plan, hasPrevious ? 1.0f : 0.0f), plan.work);
                         })
                         .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::MotionVectors), ResourceState::ShaderRead); })
                         .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::OpticalFlowOutput), ResourceState::Common); });
@@ -493,7 +526,7 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
                     return MoveTo(b, SimpleId(ResourceKind::MotionVectors), ResourceState::UnorderedAccess)
                         .and_then([&](const Builder& n) {
                             return EmitDispatch(n, PassId::Finalize, Bind(std::nullopt, std::nullopt, std::nullopt, SimpleId(ResourceKind::MotionVectors), std::nullopt),
-                                                FinalizeConstants(plan.source, plan.source, 0.0f), plan.source);
+                                                FinalizeConstants(plan.work, plan.work, 0.0f), plan.work);
                         })
                         .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::MotionVectors), ResourceState::ShaderRead); });
                 };
@@ -510,25 +543,12 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
                 return ModelIo{ SimpleId(color), SimpleId(ResourceKind::Depth), SimpleId(ResourceKind::MotionVectors), SimpleId(output) };
             };
 
-            static constexpr auto SuperResolutionSteps = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, bool reset) noexcept -> BuildResult {
-                static constexpr auto SrStep = [] [[nodiscard]] (const SessionPlan& plan, bool reset) noexcept -> EvaluateSr {
-                    return EvaluateSr{ ModelIoOf(ResourceKind::ModelColor, ResourceKind::SrOutput), plan.source, reset };
-                };
-                if (!plan.superResolution.has_value())
-                    return b;
-                return MoveTo(b, SimpleId(ResourceKind::SrOutput), ResourceState::UnorderedAccess)
-                    .and_then([&](const Builder& n) { return Emit(n, Step{ SrStep(plan, reset) }); })
-                    .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::SrOutput), ResourceState::ShaderRead); });
-            };
-
             // The model runs once, or as many times as asked, each pass on the picture the one before it made: the
-            // first reads the picture, the last writes the output that is shown, and the ones between hand their work
+            // first reads the working-size picture, the last writes NrOutput, and the ones between hand their work
             // on through two intermediates that the executor keeps as it finds them, so the plan is one step long.
             static constexpr auto NeuralRenderingSteps = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, const LiveSettings& controls, bool reset) noexcept -> BuildResult {
                 static constexpr auto NrStep = [] [[nodiscard]] (const SessionPlan& plan, const LiveSettings& live, bool reset) noexcept -> EvaluateNr {
-                    return EvaluateNr{
-                        ModelIoOf(ColorSourceOf(plan), ResourceKind::NrOutput), plan.work, plan.source, live.mvScaleX, live.mvScaleY, reset, live.depthInverted, live.tuning, live.passes
-                    };
+                    return EvaluateNr{ ModelIoOf(WorkInputOf(plan), ResourceKind::NrOutput), plan.work, live.mvScaleX, live.mvScaleY, reset, live.depthInverted, live.tuning, live.passes };
                 };
                 if (!controls.neuralRendering)
                     return b;
@@ -537,16 +557,28 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
                     .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::NrOutput), ResourceState::ShaderRead); });
             };
 
-            static constexpr auto NeedsReset = [] [[nodiscard]] (const FrameState& state, Instant now) noexcept -> bool {
-                static constexpr auto IsHistoryStale = [] [[nodiscard]] (const FrameState& state, Instant now) noexcept -> bool { return state.resetPending || IsLongPause(state, now); };
-                return !state.hasPrevious || IsHistoryStale(state, now);
+            static constexpr auto SuperResolutionSteps = [] [[nodiscard]] (const Builder& b, const SessionPlan& plan, const LiveSettings& controls, bool reset) noexcept -> BuildResult {
+                static constexpr auto SrStep = [] [[nodiscard]] (const SessionPlan& plan, bool neuralRendering, bool reset) noexcept -> EvaluateSr {
+                    const ResourceKind inputColor = neuralRendering ? ResourceKind::NrOutput : ResourceKind::ModelColor;
+                    return EvaluateSr{ ModelIoOf(inputColor, ResourceKind::SrOutput), plan.work, reset };
+                };
+                if (!RunsSuperResolution(plan, controls.neuralRendering))
+                    return b;
+                return MoveTo(b, SimpleId(ResourceKind::SrOutput), ResourceState::UnorderedAccess)
+                    .and_then([&](const Builder& n) { return Emit(n, Step{ SrStep(plan, controls.neuralRendering, reset) }); })
+                    .and_then([](const Builder& n) { return MoveTo(n, SimpleId(ResourceKind::SrOutput), ResourceState::ShaderRead); });
             };
-            const bool reset = NeedsReset(state, input.now);
+
+            static constexpr auto NeedsReset = [] [[nodiscard]] (const FrameState& state, const LiveSettings& controls, Instant now) noexcept -> bool {
+                static constexpr auto IsHistoryStale = [] [[nodiscard]] (const FrameState& state, Instant now) noexcept -> bool { return state.resetPending || IsLongPause(state, now); };
+                return !state.hasPrevious || IsHistoryStale(state, now) || controls.neuralRendering != state.controls.neuralRendering;
+            };
             const LiveSettings controls = NextControls(state.controls, input.controlRequest);
+            const bool reset = NeedsReset(state, controls, input.now);
             return PhaseOne(Builder{ StepList{}, state.states }, plan, extents, state.currentSet)
                 .and_then([&](const Builder& n) { return MotionPhaseTwo(n, plan, extents, state, slot); })
-                .and_then([&](const Builder& n) { return SuperResolutionSteps(n, plan, reset); })
                 .and_then([&](const Builder& n) { return NeuralRenderingSteps(n, plan, controls, reset); })
+                .and_then([&](const Builder& n) { return SuperResolutionSteps(n, plan, controls, reset); })
                 .and_then([&](const Builder& n) { return BlitSteps(n, true, DisplaySourceOf(plan, controls.neuralRendering), DisplayOf(state, input), input.backBuffer, controls.vsync); });
         };
 
@@ -557,7 +589,7 @@ Result<FramePlan, PlanFrameError> PlanFrame(const SessionPlan& plan, const Frame
         return ProcessesFrame(state, input) ? FreshSteps(plan, state, input, extents, slot) : RepeatSteps(plan, state, input);
     };
     const FrameSlot slot = SlotOfFrame(state.number);
-    return LevelExtentsOf(plan.source, plan.levels).transform_error(FromPyramid).and_then([&](const LevelExtents& extents) {
+    return LevelExtentsOf(plan.work, plan.levels).transform_error(FromPyramid).and_then([&](const LevelExtents& extents) {
         return StepsFor(plan, state, input, extents, slot).transform([&](const Builder& built) { return FramePlan{ built.steps, NextState(plan, state, input, built.states, slot), input.quit }; });
     });
 }

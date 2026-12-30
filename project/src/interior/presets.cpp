@@ -20,10 +20,13 @@ namespace {
 
 using infra::Fail;
 
-constexpr std::string_view kHeader = "dscreen-presets-v1";
-constexpr std::string_view kStartupHeader = "dscreen-settings-v1";
+constexpr std::string_view kHeaderV1 = "dscreen-presets-v1";
+constexpr std::string_view kHeader = "dscreen-presets-v2";
+constexpr std::string_view kStartupHeaderV1 = "dscreen-settings-v1";
+constexpr std::string_view kStartupHeader = "dscreen-settings-v2";
 constexpr std::string_view kEmptyToken = "-";
-constexpr std::size_t kExpectedTokenCount = 47;
+constexpr std::size_t kExpectedTokenCountV1 = 47;
+constexpr std::size_t kExpectedTokenCount = 48;
 constexpr std::size_t kSlotLineCapacity = 2400;
 constexpr std::size_t kEncodedPathCapacity = DirectoryPath::Capacity * 5 + 8;
 constexpr std::size_t kTokenCapacity = 64;
@@ -74,11 +77,32 @@ constexpr std::array<std::string_view, kSweepParameterCount> kSweepKeys{ "sweep-
 [[nodiscard]] PresetSettings WithModelEnabled(const PresetSettings& s) noexcept
 {
     const LiveSettings live{ true, s.live.tuning, s.live.passes, s.live.depthInverted, s.live.mvScaleX, s.live.mvScaleY, s.live.vsync, s.live.resetThreshold, s.live.depth };
-    return PresetSettings{
-        live,       s.display, s.split,    s.source,        s.target,  s.adapter,           s.format,     s.sr,        s.srPreset,   s.motion,        s.motionFinestLevel,    s.nvofGrid,
-        s.nvofPerf, s.cursor,  s.logLevel, s.captureBorder, s.topmost, s.redirectionBitmap, s.debugLayer, s.indicator, s.cubinCache, s.captureFolder, s.captureAllParameters, s.captureCursor,
-        s.sweeps
-    };
+    return PresetSettings{ live,
+                           s.display,
+                           s.split,
+                           s.source,
+                           s.target,
+                           s.adapter,
+                           s.format,
+                           s.downscale,
+                           s.sr,
+                           s.srPreset,
+                           s.motion,
+                           s.motionFinestLevel,
+                           s.nvofGrid,
+                           s.nvofPerf,
+                           s.cursor,
+                           s.logLevel,
+                           s.captureBorder,
+                           s.topmost,
+                           s.redirectionBitmap,
+                           s.debugLayer,
+                           s.indicator,
+                           s.cubinCache,
+                           s.captureFolder,
+                           s.captureAllParameters,
+                           s.captureCursor,
+                           s.sweeps };
 }
 
 [[nodiscard]] bool IsConsumed(std::from_chars_result result, const char* end) noexcept
@@ -385,7 +409,7 @@ template <class Tag>
     const std::array<TokenText, kSweepParameterCount> sweeps = infra::Generated<TokenText, kSweepParameterCount>([&p](std::size_t i) { return FormatSweep(i, p.sweeps[i]); });
     const SlotLine head = WithTokens(WithTokens(infra::Formatted<kSlotLineCapacity>("{}", headToken), LiveTokens(p.live)), SessionTokens(p));
     const SlotLine withSweeps = WithTokens(head, sweeps);
-    return infra::Formatted<kSlotLineCapacity>("{} capture-folder={}\n", withSweeps.Get(), EncodePath(p.captureFolder).Get());
+    return infra::Formatted<kSlotLineCapacity>("{} capture-folder={} downscale={}\n", withSweeps.Get(), EncodePath(p.captureFolder).Get(), p.downscale.Get());
 }
 
 // --- slot parsing ------------------------------------------------------------------
@@ -547,38 +571,48 @@ struct ParsedSurfaceFlags
     return PresetSlotTag::Parse(index).transform_error([](UnitError) { return PresetParseErrorKind::InvalidSlot; });
 }
 
-[[nodiscard]] Result<PresetSettings, PresetParseErrorKind> ParseSettingsTokens(const LineTokens& t) noexcept
+[[nodiscard]] Result<PresetSettings, PresetParseErrorKind> ParseSettingsTokens(const LineTokens& t, std::uint8_t version) noexcept
 {
-    return ParseLive(t).and_then([&t](const LiveSettings& live) {
-        return ParsePipeline(t).and_then([&t, &live](const ParsedPipeline& pipe) {
-            return ParseSurfaceFlags(t).and_then([&t, &live, &pipe](const ParsedSurfaceFlags& flags) {
-                return ParseSweeps(t).and_then([&t, &live, &pipe, &flags](const SweepSpec& sweeps) {
-                    return ExpectEntry(t.At(46), "capture-folder").and_then(DecodePath).transform([&](const DirectoryPath& folder) {
-                        return PresetSettings{ live,
-                                               pipe.display,
-                                               pipe.split,
-                                               pipe.source,
-                                               pipe.target,
-                                               pipe.adapter,
-                                               pipe.format,
-                                               pipe.sr,
-                                               pipe.srPreset,
-                                               pipe.motion,
-                                               pipe.mvLevel,
-                                               pipe.grid,
-                                               pipe.perf,
-                                               flags.cursor,
-                                               flags.logLevel,
-                                               flags.captureBorder,
-                                               flags.topmost,
-                                               flags.redirectionBitmap,
-                                               flags.debugLayer,
-                                               flags.indicator,
-                                               flags.cubinCache,
-                                               folder,
-                                               flags.captureAllParameters,
-                                               flags.captureCursor,
-                                               sweeps };
+    static constexpr auto ParseDownscale = [] [[nodiscard]] (const LineTokens& tokens, std::uint8_t fmtVersion) noexcept -> Result<DownscaleFactor, PresetParseErrorKind> {
+        static constexpr auto kDefaultDownscale = DownscaleFactorTag::Parse(1);
+        static_assert(kDefaultDownscale.has_value());
+        if (fmtVersion < 2u)
+            return *kDefaultDownscale;
+        return ParseStrongUInt<DownscaleFactorTag>(tokens.At(47), "downscale");
+    };
+    return ParseLive(t).and_then([&t, version](const LiveSettings& live) {
+        return ParsePipeline(t).and_then([&t, version, &live](const ParsedPipeline& pipe) {
+            return ParseSurfaceFlags(t).and_then([&t, version, &live, &pipe](const ParsedSurfaceFlags& flags) {
+                return ParseSweeps(t).and_then([&t, version, &live, &pipe, &flags](const SweepSpec& sweeps) {
+                    return ExpectEntry(t.At(46), "capture-folder").and_then(DecodePath).and_then([&](const DirectoryPath& folder) {
+                        return ParseDownscale(t, version).transform([&](DownscaleFactor downscale) {
+                            return PresetSettings{ live,
+                                                   pipe.display,
+                                                   pipe.split,
+                                                   pipe.source,
+                                                   pipe.target,
+                                                   pipe.adapter,
+                                                   pipe.format,
+                                                   downscale,
+                                                   pipe.sr,
+                                                   pipe.srPreset,
+                                                   pipe.motion,
+                                                   pipe.mvLevel,
+                                                   pipe.grid,
+                                                   pipe.perf,
+                                                   flags.cursor,
+                                                   flags.logLevel,
+                                                   flags.captureBorder,
+                                                   flags.topmost,
+                                                   flags.redirectionBitmap,
+                                                   flags.debugLayer,
+                                                   flags.indicator,
+                                                   flags.cubinCache,
+                                                   folder,
+                                                   flags.captureAllParameters,
+                                                   flags.captureCursor,
+                                                   sweeps };
+                        });
                     });
                 });
             });
@@ -628,7 +662,7 @@ struct FileParseState
 {
     PresetBank slots;
     std::uint32_t line;
-    bool seenHeader;
+    std::optional<std::uint8_t> version;
     std::size_t lineStart;
 };
 
@@ -636,7 +670,7 @@ struct StartupParseState
 {
     std::optional<StartupState> entry;
     std::uint32_t line;
-    bool seenHeader;
+    std::optional<std::uint8_t> version;
     std::size_t lineStart;
 };
 
@@ -650,9 +684,28 @@ struct StartupParseState
     return pos == src.size() || src[pos] == '\n';
 }
 
-[[nodiscard]] Result<LineTokens, PresetParseErrorKind> CheckTokenCount(const LineTokens& tokens) noexcept
+[[nodiscard]] std::optional<std::uint8_t> PresetFormatVersion(std::string_view line) noexcept
 {
-    if (tokens.Size() != kExpectedTokenCount)
+    if (line == kHeader)
+        return std::uint8_t{ 2 };
+    if (line == kHeaderV1)
+        return std::uint8_t{ 1 };
+    return std::nullopt;
+}
+
+[[nodiscard]] std::optional<std::uint8_t> StartupFormatVersion(std::string_view line) noexcept
+{
+    if (line == kStartupHeader)
+        return std::uint8_t{ 2 };
+    if (line == kStartupHeaderV1)
+        return std::uint8_t{ 1 };
+    return std::nullopt;
+}
+
+[[nodiscard]] Result<LineTokens, PresetParseErrorKind> CheckTokenCount(const LineTokens& tokens, std::uint8_t version) noexcept
+{
+    const std::size_t expected = version >= 2u ? kExpectedTokenCount : kExpectedTokenCountV1;
+    if (tokens.Size() != expected)
         return Fail(PresetParseErrorKind::MalformedEntry);
     return tokens;
 }
@@ -714,6 +767,7 @@ PresetSettings DefaultPresetSettings(const DirectoryPath& captureFolder) noexcep
                            .target = d.target,
                            .adapter = d.adapter,
                            .format = d.format,
+                           .downscale = d.downscale,
                            .sr = d.sr,
                            .srPreset = d.srPreset,
                            .motion = d.motion,
@@ -744,6 +798,7 @@ Options ApplyPresetToOptions(const Options& base, const PresetSettings& s) noexc
                     .neuralRendering = s.live.neuralRendering,
                     .tuning = s.live.tuning,
                     .nrPasses = s.live.passes,
+                    .downscale = s.downscale,
                     .sr = s.sr,
                     .srPreset = s.srPreset,
                     .motion = s.motion,
@@ -791,6 +846,7 @@ PresetSettings OverlayOptionsOnPreset(const PresetSettings& base, const Options&
                            .target = o.target,
                            .adapter = o.adapter,
                            .format = o.format,
+                           .downscale = o.downscale,
                            .sr = o.sr,
                            .srPreset = o.srPreset,
                            .motion = o.motion,
@@ -820,6 +876,7 @@ PresetSettings UpdatedLivePreset(const PresetSettings& current, const LiveSettin
                            .target = current.target,
                            .adapter = current.adapter,
                            .format = current.format,
+                           .downscale = current.downscale,
                            .sr = current.sr,
                            .srPreset = current.srPreset,
                            .motion = current.motion,
@@ -935,8 +992,9 @@ Result<PresetBank, PresetParseError> ParsePresets(std::string_view text) noexcep
 {
     static constexpr auto ParseContentLine = [] [[nodiscard]] (const FileParseState& s, std::string_view line, PresetLineNumber at) noexcept -> Result<FileParseState, PresetParseError> {
         static constexpr auto ParseHeaderLine = [] [[nodiscard]] (const FileParseState& s, std::string_view line, PresetLineNumber at) noexcept -> Result<FileParseState, PresetParseError> {
-            return line == kHeader ? Result<FileParseState, PresetParseError>{ FileParseState{ s.slots, s.line, true, s.lineStart } }
-                                   : Fail(PresetParseError{ PresetParseErrorKind::UnknownHeader, at });
+            const std::optional<std::uint8_t> version = PresetFormatVersion(line);
+            return version.has_value() ? Result<FileParseState, PresetParseError>{ FileParseState{ s.slots, s.line, version, s.lineStart } }
+                                       : Fail(PresetParseError{ PresetParseErrorKind::UnknownHeader, at });
         };
 
         static constexpr auto ParseSlotLine = [] [[nodiscard]] (const FileParseState& s, std::string_view line, PresetLineNumber at) noexcept -> Result<FileParseState, PresetParseError> {
@@ -944,19 +1002,20 @@ Result<PresetBank, PresetParseError> ParsePresets(std::string_view text) noexcep
                                                                  PresetLineNumber at) noexcept -> Result<FileParseState, PresetParseError> {
                 if (s.slots[slot.Get()].has_value())
                     return Fail(PresetParseError{ PresetParseErrorKind::DuplicateSlot, at });
-                return FileParseState{ infra::WithElement(s.slots, slot.Get(), std::optional<PresetSettings>{ settings }), s.line, true, s.lineStart };
+                return FileParseState{ infra::WithElement(s.slots, slot.Get(), std::optional<PresetSettings>{ settings }), s.line, s.version, s.lineStart };
             };
+            const std::uint8_t version = *s.version;
             return SplitLineTokens(line)
-                .and_then(CheckTokenCount)
-                .and_then([](const LineTokens& tokens) {
-                    return ParseSlotName(tokens.At(0)).and_then([&tokens](PresetSlot slot) {
-                        return ParseSettingsTokens(tokens).transform([slot](const PresetSettings& settings) { return std::pair{ slot, settings }; });
+                .and_then([version](const LineTokens& tokens) { return CheckTokenCount(tokens, version); })
+                .and_then([version](const LineTokens& tokens) {
+                    return ParseSlotName(tokens.At(0)).and_then([&tokens, version](PresetSlot slot) {
+                        return ParseSettingsTokens(tokens, version).transform([slot](const PresetSettings& settings) { return std::pair{ slot, settings }; });
                     });
                 })
                 .transform_error([at](PresetParseErrorKind kind) { return PresetParseError{ kind, at }; })
                 .and_then([&s, at](const std::pair<PresetSlot, PresetSettings>& entry) { return InsertSlot(s, entry.first, entry.second, at); });
         };
-        if (!s.seenHeader)
+        if (!s.version.has_value())
             return ParseHeaderLine(s, line, at);
         return ParseSlotLine(s, line, at);
     };
@@ -964,15 +1023,15 @@ Result<PresetBank, PresetParseError> ParsePresets(std::string_view text) noexcep
     static constexpr auto FinishLine = [] [[nodiscard]] (const FileParseState& s, std::string_view src, std::size_t pos) noexcept -> Result<FileParseState, PresetParseError> {
         const std::uint32_t nextLine = s.line + 1u;
         const std::string_view trimmed = TrimmedLine(src.substr(s.lineStart, pos - s.lineStart));
-        const FileParseState advanced{ s.slots, nextLine, s.seenHeader, pos + 1 };
+        const FileParseState advanced{ s.slots, nextLine, s.version, pos + 1 };
         return IsIgnorableLine(trimmed) ? Result<FileParseState, PresetParseError>{ advanced } : ParseContentLine(advanced, trimmed, PresetLineNumberTag::Parse(nextLine));
     };
     const auto step = [text](const FileParseState& s, std::size_t pos) -> Result<FileParseState, PresetParseError> {
         return IsLineBoundary(text, pos) ? FinishLine(s, text, pos) : Result<FileParseState, PresetParseError>{ s };
     };
-    return infra::FoldResult(std::views::iota(std::size_t{ 0 }, text.size() + 1), Result<FileParseState, PresetParseError>(FileParseState{ PresetBank{}, 0u, false, 0 }), step)
+    return infra::FoldResult(std::views::iota(std::size_t{ 0 }, text.size() + 1), Result<FileParseState, PresetParseError>(FileParseState{ PresetBank{}, 0u, std::nullopt, 0 }), step)
         .and_then([](const FileParseState& done) -> Result<PresetBank, PresetParseError> {
-            if (!done.seenHeader)
+            if (!done.version.has_value())
                 return Fail(PresetParseError{ PresetParseErrorKind::MissingHeader, PresetLineNumberTag::Parse(1u) });
             return done.slots;
         });
@@ -998,25 +1057,26 @@ Result<StartupState, PresetParseError> ParseStartupState(std::string_view text) 
 {
     static constexpr auto ParseContentLine = [] [[nodiscard]] (const StartupParseState& s, std::string_view line, PresetLineNumber at) noexcept -> Result<StartupParseState, PresetParseError> {
         static constexpr auto ParseHeaderLine = [] [[nodiscard]] (const StartupParseState& s, std::string_view line, PresetLineNumber at) noexcept -> Result<StartupParseState, PresetParseError> {
-            return line == kStartupHeader ? Result<StartupParseState, PresetParseError>{ StartupParseState{ s.entry, s.line, true, s.lineStart } }
-                                          : Fail(PresetParseError{ PresetParseErrorKind::UnknownHeader, at });
+            const std::optional<std::uint8_t> version = StartupFormatVersion(line);
+            return version.has_value() ? Result<StartupParseState, PresetParseError>{ StartupParseState{ s.entry, s.line, version, s.lineStart } }
+                                       : Fail(PresetParseError{ PresetParseErrorKind::UnknownHeader, at });
         };
 
         static constexpr auto ParseEntryLine = [] [[nodiscard]] (const StartupParseState& s, std::string_view line, PresetLineNumber at) noexcept -> Result<StartupParseState, PresetParseError> {
-            static constexpr auto ParseSingleEntry = [] [[nodiscard]] (std::string_view line) noexcept -> Result<StartupState, PresetParseErrorKind> {
-                return SplitLineTokens(line).and_then(CheckTokenCount).and_then([](const LineTokens& tokens) {
-                    return ParseActiveToken(tokens.At(0)).and_then([&tokens](std::optional<PresetSlot> active) {
-                        return ParseSettingsTokens(tokens).transform([active](const PresetSettings& settings) { return StartupState{ .settings = settings, .active = active }; });
+            static constexpr auto ParseSingleEntry = [] [[nodiscard]] (std::string_view line, std::uint8_t version) noexcept -> Result<StartupState, PresetParseErrorKind> {
+                return SplitLineTokens(line).and_then([version](const LineTokens& tokens) { return CheckTokenCount(tokens, version); }).and_then([version](const LineTokens& tokens) {
+                    return ParseActiveToken(tokens.At(0)).and_then([&tokens, version](std::optional<PresetSlot> active) {
+                        return ParseSettingsTokens(tokens, version).transform([active](const PresetSettings& settings) { return StartupState{ .settings = settings, .active = active }; });
                     });
                 });
             };
             if (s.entry.has_value())
                 return Fail(PresetParseError{ PresetParseErrorKind::MalformedEntry, at });
-            return ParseSingleEntry(line)
-                .transform([&s](const StartupState& parsed) { return StartupParseState{ std::optional<StartupState>{ parsed }, s.line, true, s.lineStart }; })
+            return ParseSingleEntry(line, *s.version)
+                .transform([&s](const StartupState& parsed) { return StartupParseState{ std::optional<StartupState>{ parsed }, s.line, s.version, s.lineStart }; })
                 .transform_error([at](PresetParseErrorKind kind) { return PresetParseError{ kind, at }; });
         };
-        if (!s.seenHeader)
+        if (!s.version.has_value())
             return ParseHeaderLine(s, line, at);
         return ParseEntryLine(s, line, at);
     };
@@ -1024,7 +1084,7 @@ Result<StartupState, PresetParseError> ParseStartupState(std::string_view text) 
     static constexpr auto FinishLine = [] [[nodiscard]] (const StartupParseState& s, std::string_view src, std::size_t pos) noexcept -> Result<StartupParseState, PresetParseError> {
         const std::uint32_t nextLine = s.line + 1u;
         const std::string_view trimmed = TrimmedLine(src.substr(s.lineStart, pos - s.lineStart));
-        const StartupParseState advanced{ s.entry, nextLine, s.seenHeader, pos + 1 };
+        const StartupParseState advanced{ s.entry, nextLine, s.version, pos + 1 };
         return IsIgnorableLine(trimmed) ? Result<StartupParseState, PresetParseError>{ advanced } : ParseContentLine(advanced, trimmed, PresetLineNumberTag::Parse(nextLine));
     };
 
@@ -1034,14 +1094,14 @@ Result<StartupState, PresetParseError> ParseStartupState(std::string_view text) 
                 return Fail(PresetParseError{ PresetParseErrorKind::MalformedEntry, PresetLineNumberTag::Parse(std::max(s.line, 1u)) });
             return *s.entry;
         };
-        if (!done.seenHeader)
+        if (!done.version.has_value())
             return Fail(PresetParseError{ PresetParseErrorKind::MissingHeader, PresetLineNumberTag::Parse(1u) });
         return RequireEntry(done);
     };
     const auto step = [text](const StartupParseState& s, std::size_t pos) -> Result<StartupParseState, PresetParseError> {
         return IsLineBoundary(text, pos) ? FinishLine(s, text, pos) : Result<StartupParseState, PresetParseError>{ s };
     };
-    return infra::FoldResult(std::views::iota(std::size_t{ 0 }, text.size() + 1), Result<StartupParseState, PresetParseError>(StartupParseState{ std::nullopt, 0u, false, 0 }), step)
+    return infra::FoldResult(std::views::iota(std::size_t{ 0 }, text.size() + 1), Result<StartupParseState, PresetParseError>(StartupParseState{ std::nullopt, 0u, std::nullopt, 0 }), step)
         .and_then(FinalizeStartup);
 }
 

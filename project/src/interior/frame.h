@@ -25,6 +25,7 @@ enum class ResourceKind : std::uint8_t {
     StatsReadback,
     Luma,
     Flow,
+    WorkColor,
 };
 
 enum class ResourceState : std::uint8_t { CopyDest, CopySource, ShaderRead, UnorderedAccess, RenderTarget, Present, Common, GenericRead };
@@ -39,7 +40,7 @@ struct ResourceId
     [[nodiscard]] friend constexpr bool operator==(const ResourceId&, const ResourceId&) noexcept = default;
 };
 
-constexpr std::size_t kSlotCount = 40;
+constexpr std::size_t kSlotCount = 41;
 using StateTable = std::array<ResourceState, kSlotCount>;
 
 [[nodiscard]] ResourceId SimpleId(ResourceKind kind) noexcept;
@@ -60,7 +61,7 @@ struct Transition
     [[nodiscard]] friend constexpr bool operator==(const Transition&, const Transition&) noexcept = default;
 };
 
-enum class PassId : std::uint8_t { Convert, Downsample, Match, Finalize, FlowToMv };
+enum class PassId : std::uint8_t { Convert, DownscaleColor, Downsample, Match, Finalize, FlowToMv };
 
 struct Binding
 {
@@ -120,7 +121,6 @@ struct EvaluateNr
 {
     ModelIo io;
     Extent work;
-    Extent guide;
     MotionScale mvScaleX;
     MotionScale mvScaleY;
     bool reset;

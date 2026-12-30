@@ -36,6 +36,7 @@ struct PresetSettings
     std::optional<RequestedMonitor> target;
     std::optional<RequestedAdapter> adapter;
     ColorFormat format;
+    DownscaleFactor downscale;
     SrMode sr;
     SrPreset srPreset;
     MotionBackend motion;

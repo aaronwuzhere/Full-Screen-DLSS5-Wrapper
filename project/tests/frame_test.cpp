@@ -114,21 +114,22 @@ struct Replay
 [[nodiscard]] SessionPlan RandomPlan(infra::RngState& rng) noexcept
 {
     const Extent source = RandomExtent(rng);
+    const DownscaleFactor downscale = *DownscaleFactorTag::Parse(proptest::DrawBetween(rng, 1, 4));
+    const Extent work = Downscaled(source, downscale);
     const bool sr = proptest::DrawBool(rng);
-    const Extent target = sr ? ScaledExtent(source, proptest::DrawBetween(rng, 1, 3)) : source;
+    const Extent target = sr ? ScaledExtent(work, proptest::DrawBetween(rng, 1, 3)) : source;
     const Options d = DefaultOptions();
-    const LevelCount levels = LevelCountFor(source);
+    const LevelCount levels = LevelCountFor(work);
     const auto finest = LevelIndexTag::Parse(std::min(proptest::DrawBelow(rng, 3), levels.Get() - 1));
-    const auto scaleX = ScaleTag::Parse(static_cast<float>(target.width.Get()) / static_cast<float>(source.width.Get()));
-    const auto scaleY = ScaleTag::Parse(static_cast<float>(target.height.Get()) / static_cast<float>(source.height.Get()));
-    const auto flow = GridExtent(source, 1);
+    const auto unitScale = MotionScaleTag::Parse(1.0f);
+    const auto flow = GridExtent(work, 1);
     const auto passes = PassCountTag::Parse(1 + proptest::DrawBelow(rng, 8));
-    REQUIRE(finest.has_value() && scaleX.has_value() && scaleY.has_value() && flow.has_value() && passes.has_value());
+    REQUIRE(finest.has_value() && unitScale.has_value() && flow.has_value() && passes.has_value());
     const std::array<MotionBackend, 3> backends{ MotionBackend::BuiltIn, MotionBackend::NvOpticalFlow, MotionBackend::None };
     return SessionPlan{ source,
                         target,
-                        target,
-                        sr ? std::optional<SrChoice>{ SrChoice{ SrQuality::Quality, source, target, d.srPreset, false } } : std::nullopt,
+                        work,
+                        sr ? std::optional<SrChoice>{ SrChoice{ SrQuality::Quality, work, target, d.srPreset, false } } : std::nullopt,
                         proptest::DrawBool(rng),
                         d.tuning,
                         *passes,
@@ -138,8 +139,8 @@ struct Replay
                         GridSize::One,
                         PerfLevel::Medium,
                         *flow,
-                        MotionScaleTag::Of(*scaleX),
-                        MotionScaleTag::Of(*scaleY),
+                        *unitScale,
+                        *unitScale,
                         proptest::DrawBool(rng),
                         d.depthValue,
                         d.resetThreshold,
@@ -209,7 +210,8 @@ struct Replay
     const auto count = [&](auto pred) { return std::ranges::count_if(framePlan->steps.Items(), pred); };
     const auto srs = count([](const Step& s) { return std::holds_alternative<EvaluateSr>(s); });
     const auto nrs = count([](const Step& s) { return std::holds_alternative<EvaluateNr>(s); });
-    return srs == (plan.superResolution.has_value() ? 1 : 0) && nrs == (plan.neuralRendering ? 1 : 0);
+    const bool srExpected = plan.superResolution.has_value() && (plan.neuralRendering || plan.work == plan.source);
+    return srs == (srExpected ? 1 : 0) && nrs == (plan.neuralRendering ? 1 : 0);
 }
 
 [[nodiscard]] bool FirstFreshFrameResetsHistory(infra::RngState& rng) noexcept
@@ -306,7 +308,7 @@ struct Replay
 {
     std::vector<std::size_t> slots;
     for (const ResourceKind kind : { ResourceKind::Canvas, ResourceKind::ModelColor, ResourceKind::Depth, ResourceKind::MotionVectors, ResourceKind::Stats, ResourceKind::ZeroBuffer,
-                                     ResourceKind::SrOutput, ResourceKind::NrOutput, ResourceKind::OpticalFlowOutput })
+                                     ResourceKind::SrOutput, ResourceKind::NrOutput, ResourceKind::OpticalFlowOutput, ResourceKind::WorkColor })
         slots.push_back(SlotOf(SimpleId(kind)));
     for (std::uint32_t i = 0; i < kBackBufferCount; ++i)
         slots.push_back(SlotOf(BackBufferId(*BackBufferIndexTag::Parse(i))));
@@ -469,8 +471,8 @@ struct Replay
     return first->next;
 }
 
-// The count moved on the panel has to reach the one step that runs the model, which reads the picture and
-// writes the output whatever the count; the passes between are the executor's.
+// The count moved on the panel has to reach the one step that runs the model, which reads the working picture and
+// writes NrOutput whatever the count; the passes between are the executor's.
 [[nodiscard]] bool TheModelStepCarriesThePassCount(infra::RngState& rng) noexcept
 {
     const SessionPlan plan = WithNeuralRendering(RandomPlan(rng));
@@ -478,8 +480,45 @@ struct Replay
     const EvaluateNr* step = framePlan.has_value() ? NeuralStepIn(framePlan->steps) : nullptr;
     if (step == nullptr)
         return false;
-    const bool reads = step->io.color.kind == (plan.superResolution.has_value() ? ResourceKind::SrOutput : ResourceKind::ModelColor);
-    return reads && step->io.output.kind == ResourceKind::NrOutput && step->passes == plan.passes;
+    const ResourceKind expectedInput = plan.work != plan.source ? ResourceKind::WorkColor : ResourceKind::ModelColor;
+    return step->io.color.kind == expectedInput && step->io.output.kind == ResourceKind::NrOutput && step->work == plan.work && step->passes == plan.passes;
+}
+
+[[nodiscard]] bool SuperResolutionRunsAfterNeuralRendering(infra::RngState& rng) noexcept
+{
+    const SessionPlan plan = WithNeuralRendering(RandomPlan(rng));
+    if (!plan.superResolution.has_value())
+        return true;
+    const auto framePlan = PlanFrame(plan, InitialFrameState(plan), RequestingControls(LiveOf(plan, true, plan.tuning)));
+    if (!framePlan.has_value())
+        return false;
+    std::optional<std::size_t> nrIndex;
+    std::optional<std::size_t> srIndex;
+    const EvaluateSr* srStep = nullptr;
+    for (std::size_t i = 0; i < framePlan->steps.Size(); ++i)
+    {
+        if (std::holds_alternative<EvaluateNr>(framePlan->steps.At(i)))
+            nrIndex = i;
+        if (const EvaluateSr* sr = std::get_if<EvaluateSr>(&framePlan->steps.At(i)); sr != nullptr)
+        {
+            srIndex = i;
+            srStep = sr;
+        }
+    }
+    const Draw* draw = DrawIn(framePlan->steps);
+    return nrIndex.has_value() && srIndex.has_value() && *nrIndex < *srIndex && srStep != nullptr && srStep->io.color.kind == ResourceKind::NrOutput &&
+           srStep->io.output.kind == ResourceKind::SrOutput && srStep->render == plan.work && draw != nullptr && draw->processed.kind == ResourceKind::SrOutput &&
+           draw->original.kind == ResourceKind::ModelColor;
+}
+
+[[nodiscard]] bool DownscaleColorPassMatchesWorkVersusSource(infra::RngState& rng) noexcept
+{
+    const SessionPlan plan = RandomPlan(rng);
+    const auto framePlan = PlanFrame(plan, InitialFrameState(plan), FreshInput());
+    if (!framePlan.has_value())
+        return false;
+    const auto downscales = std::ranges::count_if(framePlan->steps.Items(), [](const Step& s) { return std::holds_alternative<Dispatch>(s) && std::get<Dispatch>(s).pass == PassId::DownscaleColor; });
+    return downscales == (plan.work != plan.source ? 1 : 0);
 }
 
 [[nodiscard]] FrameInput StillScreen(const LiveSettings& controls) noexcept
@@ -532,7 +571,10 @@ struct Replay
     if (!framePlan.has_value())
         return false;
     const Draw* draw = DrawIn(framePlan->steps);
-    return NeuralStepIn(framePlan->steps) == nullptr && draw != nullptr && draw->processed.kind != ResourceKind::NrOutput && !framePlan->next.controls.neuralRendering;
+    const bool srExpected = plan.superResolution.has_value() && plan.work == plan.source;
+    const auto srs = std::ranges::count_if(framePlan->steps.Items(), [](const Step& s) { return std::holds_alternative<EvaluateSr>(s); });
+    const ResourceKind expectedDisplay = srExpected ? ResourceKind::SrOutput : ResourceKind::ModelColor;
+    return NeuralStepIn(framePlan->steps) == nullptr && srs == (srExpected ? 1 : 0) && draw != nullptr && draw->processed.kind == expectedDisplay && !framePlan->next.controls.neuralRendering;
 }
 
 // Moving the split position must reach the blit, not merely be recorded in the state.
@@ -595,6 +637,8 @@ std::uint32_t FrameSuite(std::uint64_t seed) noexcept
     failures += Failures(proptest::ForAll("without a drag the divider holds", seed, 200, WithoutADragTheDividerHolds));
     failures += Failures(proptest::ForAll("a new intensity reaches the evaluated step", seed, 200, ANewIntensityReachesTheEvaluatedStep));
     failures += Failures(proptest::ForAll("the model step carries the pass count", seed, 300, TheModelStepCarriesThePassCount));
+    failures += Failures(proptest::ForAll("super resolution runs after neural rendering", seed, 400, SuperResolutionRunsAfterNeuralRendering));
+    failures += Failures(proptest::ForAll("downscale color pass runs iff work differs from source", seed, 400, DownscaleColorPassMatchesWorkVersusSource));
     failures += Failures(proptest::ForAll("switching the model off drops its step", seed, 200, SwitchingTheModelOffDropsItsStep));
     failures += Failures(proptest::ForAll("retuning reprocesses a still screen", seed, 200, RetuningReprocessesAStillScreen));
     failures += Failures(proptest::ForAll("a still screen without a change only presents", seed, 200, AStillScreenWithoutAChangeOnlyPresents));

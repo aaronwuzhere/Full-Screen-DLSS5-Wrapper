@@ -46,6 +46,16 @@ Extent Halved(const Extent& extent) noexcept
     return Extent{ HalvedCount(extent.width), HalvedCount(extent.height) };
 }
 
+Extent Downscaled(const Extent& source, DownscaleFactor factor) noexcept
+{
+    static constexpr auto ScaledCount = [] [[nodiscard]] (PixelCount count, DownscaleFactor divisor) noexcept -> PixelCount {
+        const Result<PixelCount, UnitError> scaled = PixelCountTag::Parse(AtLeastOne(count.Get() / divisor.Get()));
+        ENSURE(scaled.has_value());
+        return *scaled;
+    };
+    return Extent{ ScaledCount(source.width, factor), ScaledCount(source.height, factor) };
+}
+
 bool IsLevelUsable(const Extent& source, std::uint32_t level) noexcept
 {
     return IsAtLeastMinimum(source.width.Get(), level) && IsAtLeastMinimum(source.height.Get(), level);
