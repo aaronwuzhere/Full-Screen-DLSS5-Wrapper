@@ -34,9 +34,14 @@ on:
         required: true
         default: main
         type: string
+      release_tag:
+        description: Optional existing GitHub Release tag to attach the built files to
+        required: false
+        default: ""
+        type: string
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -149,3 +154,16 @@ jobs:
       - name: Run the portable tests
         shell: pwsh
         run: ctest --test-dir build --output-on-failure --no-tests=ignore
+
+      - name: Attach assets to GitHub Release
+        if: github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $zip = "FullScreenWrapperForDLSS5-$tag.zip"
+          Compress-Archive -Path dist/* -DestinationPath $zip -Force
+          Get-FileHash -Algorithm SHA256 "dist/FullScreenWrapperForDLSS5.exe", $zip | Format-Table -AutoSize
+          gh release upload $tag "dist/FullScreenWrapperForDLSS5.exe" $zip --repo $env:GITHUB_REPOSITORY --clobber
